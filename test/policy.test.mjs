@@ -94,6 +94,7 @@ test("quota sweep skips recently checked accounts and reports per-account result
     poolRead: async () => rows,
     nowMs,
     staleAfterMinutes: 120,
+    statsRead: async () => ({ accounts: {} }),
     probe: async (row) => {
       probed.push(row.email);
       return { ok: true, imageQuota: 12, rateLimited: false };
@@ -107,10 +108,41 @@ test("quota sweep skips recently checked accounts and reports per-account result
   assert.equal(summary.ok, 2);
 });
 
+test("quota sweep reads the real check time from pool-stats, not the vault row", async () => {
+  // The vault row never carries `quotaCheckedAt`; only pool-stats does. Reading
+  // it off the row made `skipped` permanently 0 and re-probed the whole pool on
+  // every sweep. A recently checked account must be skipped from stats alone.
+  const nowMs = Date.now();
+  const rows = [{ email: "recent@example.com" }, { email: "old@example.com" }];
+  const stats = {
+    accounts: {
+      [accountSlotTag("recent@example.com")]: {
+        quotaCheckedAt: new Date(nowMs - 2 * 60_000).toISOString(),
+      },
+      [accountSlotTag("old@example.com")]: {
+        quotaCheckedAt: new Date(nowMs - 9 * 3600_000).toISOString(),
+      },
+    },
+  };
+  const probed = [];
+  const summary = await runQuotaSweep({
+    poolRead: async () => rows,
+    nowMs,
+    staleAfterMinutes: 120,
+    statsRead: async () => stats,
+    probe: async (row) => { probed.push(row.email); return { ok: true, imageQuota: 4 }; },
+    record: async () => {},
+  });
+  assert.deepEqual(probed, ["old@example.com"]);
+  assert.equal(summary.skipped, 1);
+  assert.equal(summary.checked, 1);
+});
+
 test("quota sweep counts rate-limited accounts and survives one failing probe", async () => {
   const rows = [{ email: "a@example.com" }, { email: "b@example.com" }, { email: "c@example.com" }];
   const summary = await runQuotaSweep({
     poolRead: async () => rows,
+    statsRead: async () => ({ accounts: {} }),
     probe: async (row) => {
       if (row.email === "a@example.com") return { ok: true, imageQuota: 0, rateLimited: true };
       if (row.email === "b@example.com") throw new Error("network down");
@@ -130,6 +162,7 @@ test("quota sweep aborts while an import is running", async () => {
     poolRead: async () => [{ email: "a@example.com" }],
     isBusy: () => true,
     pauseDuringImport: true,
+    statsRead: async () => ({ accounts: {} }),
     probe: async () => { probed++; return { ok: true }; },
     record: async () => {},
   });
@@ -145,6 +178,7 @@ test("a sweep also respects a mid-run abort signal", async () => {
       { email: "a@example.com" }, { email: "b@example.com" }, { email: "c@example.com" },
     ],
     signal: controller.signal,
+    statsRead: async () => ({ accounts: {} }),
     probe: async (row) => {
       seen.push(row.email);
       controller.abort();
@@ -167,6 +201,9 @@ test("the sweep timer runs, records an event, and stops cleanly", async () => {
     poolRead: async () => [{ email: "a@example.com" }],
     probe: async () => ({ ok: true, imageQuota: 9, rateLimited: false }),
     record: async (entry) => { events.push(entry); },
+    // The sweep now reads the real `quotaCheckedAt` out of pool-stats; an
+    // injected reader keeps it away from the owner's file on this machine.
+    statsRead: async () => ({ accounts: {} }),
     setTimer: (fn, ms) => { timers.push({ fn, ms }); return { unref() {} }; },
     clearTimer: () => {},
     initialDelayMs: 0,
