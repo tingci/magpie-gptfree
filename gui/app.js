@@ -345,6 +345,17 @@
         title: account.quotaCheckedAt ? formatTime(account.quotaCheckedAt, "检测于 ") : "上游返回的剩余生图额度",
       };
     }
+    if (status === "quota_uncertain") {
+      // Only our own counter reached zero: the account is still usable, the
+      // number just needs a re-check before it can be trusted.
+      return {
+        cls: "warn",
+        pillText: "生图额度：0（待确认）",
+        statusLabel: "额度待确认",
+        quotaCell: "0?",
+        title: "本地计数已用完，但上游可能仍有额度；点「检测额度」刷新，或直接使用——成功后会自动恢复",
+      };
+    }
     if (status === "limited") {
       return {
         cls: "bad",

@@ -12,7 +12,14 @@ import {
   writeSettings,
 } from "../lib/pool-settings.mjs";
 import { runQuotaSweep, startQuotaSweep } from "../lib/quota-sweep.mjs";
-import { createInMemoryStatsStore } from "../lib/pool-stats.mjs";
+import {
+  accountQuotaCertainty,
+  createInMemoryStatsStore,
+  isAccountRateLimited,
+  readPoolStats,
+  recordImageCall,
+  recordQuotaCheck,
+} from "../lib/pool-stats.mjs";
 import { accountSlotTag } from "../lib/pool-connection.mjs";
 import { orderTextAccountsForTest, rotateAccountsForTest } from "../lib/codex-pool.mjs";
 import { createGuiService } from "../lib/gui-service.mjs";
@@ -801,6 +808,74 @@ test("closing the GUI service cancels a live OAuth flow", async () => {
   }
   // Leaving the 1455 callback listener alive would block the next sign-in.
   assert.equal(flow.cancelCalls, 1, "close() released the callback listener");
+});
+
+// --- quota certainty and self-healing ------------------------------------
+
+test("a local decrement to zero flags the quota uncertain instead of parking the account", async () => {
+  // Draining our own counter only means the display value is stale. Parking on
+  // that alone is how a healthy account gets stuck at the back of the queue.
+  const store = createInMemoryStatsStore();
+  const email = "drain@example.com";
+  await recordQuotaCheck({ email, quota: 1, hasImageLimit: true }, { statsStore: store });
+  await recordImageCall({ email, success: true, count: 1 }, { statsStore: store });
+
+  const stats = await readPoolStats({ statsStore: store });
+  const entry = stats.accounts[accountSlotTag(email)];
+  assert.equal(entry.imageQuota, 0);
+  assert.ok(entry.quotaUncertainAt, "the zero is marked uncertain");
+  assert.equal(entry.limitedUntil, null, "no cooldown is invented");
+  assert.equal(isAccountRateLimited(email, stats), false,
+    "an uncertain zero is not a confirmed exhaustion");
+  assert.equal(accountQuotaCertainty(entry), "uncertain");
+});
+
+test("an upstream 429 is confirmed and does park the account", async () => {
+  const store = createInMemoryStatsStore();
+  const email = "limited@example.com";
+  await recordQuotaCheck({ email, quota: 5, hasImageLimit: true }, { statsStore: store });
+  await recordImageCall({ email, success: false, rateLimited: true, retryAfter: 600 }, { statsStore: store });
+
+  const stats = await readPoolStats({ statsStore: store });
+  const entry = stats.accounts[accountSlotTag(email)];
+  assert.equal(entry.imageQuota, 0);
+  assert.ok(entry.limitedUntil, "the upstream reset time is kept");
+  assert.equal(entry.quotaUncertainAt, null, "a hard signal clears the uncertainty");
+  assert.equal(isAccountRateLimited(email, stats), true);
+  assert.equal(accountQuotaCertainty(entry), "confirmed");
+});
+
+test("a successful generation heals an account that was parked by mistake", async () => {
+  // The self-healing path: a mocked/estimated limit must not last forever.
+  const store = createInMemoryStatsStore();
+  const email = "heal@example.com";
+  await recordQuotaCheck({ email, quota: 3, hasImageLimit: true }, { statsStore: store });
+  await recordImageCall({ email, success: false, rateLimited: true, retryAfter: 3600 }, { statsStore: store });
+
+  let stats = await readPoolStats({ statsStore: store });
+  assert.equal(isAccountRateLimited(email, stats), true, "parked after the 429");
+
+  // It still gets used (as the last resort) and succeeds.
+  await recordImageCall({ email, success: true, count: 1 }, { statsStore: store });
+  stats = await readPoolStats({ statsStore: store });
+  assert.equal(isAccountRateLimited(email, stats), false, "the cooldown was cleared by the success");
+  assert.equal(stats.accounts[accountSlotTag(email)].limitedUntil, null);
+});
+
+test("an account whose quota never drained stays available", async () => {
+  const store = createInMemoryStatsStore();
+  const email = "healthy@example.com";
+  await recordQuotaCheck({ email, quota: 9, hasImageLimit: true }, { statsStore: store });
+  const stats = await readPoolStats({ statsStore: store });
+  assert.equal(isAccountRateLimited(email, stats), false);
+  assert.equal(accountQuotaCertainty(stats.accounts[accountSlotTag(email)]), "known");
+});
+
+test("an unknown quota is neither trusted nor parked", async () => {
+  const store = createInMemoryStatsStore();
+  const stats = await readPoolStats({ statsStore: store });
+  assert.equal(isAccountRateLimited("never@example.com", stats), false);
+  assert.equal(accountQuotaCertainty(null), "unknown");
 });
 
 // --- helpers -------------------------------------------------------------
