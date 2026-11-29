@@ -242,6 +242,76 @@ test("the sweep timer runs, records an event, and stops cleanly", async () => {
   }
 });
 
+test("runNow refuses to start a second pass while one is already running", async () => {
+  const timers = [];
+  let probes = 0;
+  let releaseProbe;
+  const gate = new Promise((resolve) => { releaseProbe = resolve; });
+  const sweep = startQuotaSweep({
+    readSettings: async () => ({
+      rotation: {},
+      sweep: { enabled: true, intervalMinutes: 30, staleAfterMinutes: 60, pauseDuringImport: true },
+    }),
+    poolRead: async () => [{ email: "a@example.com" }],
+    probe: async () => { probes++; await gate; return { ok: true, imageQuota: 3 }; },
+    record: async () => {},
+    statsRead: async () => ({ accounts: {} }),
+    setTimer: (fn, ms) => { timers.push({ fn, ms }); return { unref() {} }; },
+    clearTimer: () => {},
+    initialDelayMs: 0,
+  });
+  try {
+    const first = sweep.runNow();
+    // Wait until the probe is actually in flight, then ask for a second pass.
+    while (probes === 0) await new Promise((r) => setImmediate(r));
+    assert.equal(sweep.isRunning(), true, "an in-flight manual run reports as running");
+    const second = await sweep.runNow();
+    assert.equal(second.aborted, true, "the concurrent call is refused");
+
+    releaseProbe();
+    const summary = await first;
+    assert.equal(summary.checked, 1);
+    assert.equal(sweep.isRunning(), false, "the running flag is cleared afterwards");
+  } finally {
+    sweep.stop();
+  }
+});
+
+test("rescheduling does not stack timers on top of each other", async () => {
+  // Two passes that both reschedule must leave exactly ONE live timer behind.
+  // Before the fix, `runNow` + `tick` each created a timer and neither cleared
+  // the other, so the pool got swept twice per interval.
+  const live = new Set();
+  let nextId = 1;
+  const sweep = startQuotaSweep({
+    readSettings: async () => ({
+      rotation: {},
+      sweep: { enabled: true, intervalMinutes: 30, staleAfterMinutes: 60, pauseDuringImport: true },
+    }),
+    poolRead: async () => [{ email: "a@example.com" }],
+    probe: async () => ({ ok: true, imageQuota: 3 }),
+    record: async () => {},
+    statsRead: async () => ({ accounts: {} }),
+    setTimer: (fn, ms) => {
+      const t = { id: nextId++, fn, ms };
+      live.add(t);
+      return t;
+    },
+    clearTimer: (t) => { if (t) live.delete(t); },
+    initialDelayMs: 0,
+  });
+  try {
+    // Run two passes back to back, as "click 立即巡检一次" twice would.
+    await sweep.runNow();
+    await sweep.runNow();
+    // Exactly one interval timer may remain pending.
+    const pendingInterval = [...live].filter((t) => t.ms === 30 * 60 * 1000);
+    assert.equal(pendingInterval.length, 1, "only one interval timer survives repeated runs");
+  } finally {
+    sweep.stop();
+  }
+});
+
 // --- rotation ordering ---------------------------------------------------
 
 test("quotaFirst puts accounts with more remaining quota first", () => {
