@@ -561,5 +561,49 @@ class ImageWorkerUnitTests(unittest.TestCase):
         self.assertEqual(res_429["retry_after"], 95)
 
 
+    def test_prepare_stage_sends_the_composer_state_the_capture_expects(self):
+        """The prepare call must say "sent", not "success".
+
+        A 2026-11-16 capture of the real web client shows the prepare call
+        sending ``client_prepare_state: "sent"`` and only the real
+        ``/f/conversation`` call sending ``"success"``. Sending "success" at the
+        prepare stage claims the composer has already been finalised, which is
+        the wrong signal for that step. See docs/upstream-capture-2026-11-16.md.
+        """
+        captured = {}
+
+        def handler(method, url, kwargs):
+            if method == "GET" and url == "https://chatgpt.com/":
+                return FakeResponse(text="<html></html>")
+            if method == "POST" and "/conversation/prepare" in url:
+                if "sentinel" in url:
+                    return FakeResponse(json_data={
+                        "prepare_token": "p",
+                        "proofofwork": {"required": False},
+                        "turnstile": {"required": False},
+                    })
+                captured.setdefault("prepares", []).append(kwargs.get("json") or {})
+                return FakeResponse(json_data={"conduit_token": "c"})
+            if method == "POST" and "/sentinel" in url:
+                return FakeResponse(json_data={"token": "t"})
+            raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+
+        client = image_worker.OpenAIWebImageClient(
+            access_token="tok-abc", session=FakeSession(handler)
+        )
+        try:
+            client._prepare_image_conversation("a red dot", image_worker.ChatRequirements(token="t"))
+        except Exception:
+            pass
+
+        prepares = captured.get("prepares") or []
+        self.assertTrue(prepares, "the prepare request was not sent")
+        for payload in prepares:
+            self.assertEqual(
+                payload.get("client_prepare_state"), "sent",
+                "prepare must advertise the composer as sent, not finalised",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

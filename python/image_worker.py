@@ -1333,7 +1333,11 @@ class OpenAIWebImageClient:
             "fork_from_shared_post": False,
             "parent_message_id": str(uuid.uuid4()),
             "model": self.upstream_model,
-            "client_prepare_state": "success",
+            # The capture shows the *prepare* call sending "sent" and the real
+            # /f/conversation call sending "success". Ours had "success" on both,
+            # which is the wrong signal for the prepare stage: it tells upstream
+            # the composer state is already finalised before it has been sent.
+            "client_prepare_state": "sent",
             "timezone_offset_min": -480,
             "timezone": "Asia/Shanghai",
             "conversation_mode": {"kind": "primary_assistant"},
