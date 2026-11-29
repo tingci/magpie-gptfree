@@ -412,6 +412,90 @@ test("a rate-limited account is parked until its reset instead of leading the qu
   assert.equal(isAccountRateLimited("a@example.com", withRetry, { nowMs: later }), false);
 });
 
+test("a pool where every account is out of quota answers 429, not 503", async () => {
+  // 429 tells the caller "wait for the reset"; 503 says "retry now". Reporting
+  // quota exhaustion as 503 made callers retry for hours against a dead pool.
+  const a = { email: "q1@example.com", password: "p", totp: seed, accessToken: jwt(3600, "q1@example.com") };
+  const b = { email: "q2@example.com", password: "p", totp: seed, accessToken: jwt(3600, "q2@example.com") };
+
+  const res = await poolFetch(CODEX_BASE + "/images/generations", {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-image-2", prompt: "a cat" }),
+  }, {
+    read: async () => [a, b],
+    statsFile: null,
+    settingsReader: async () => createDefaultSettings(),
+    runWorker: async () => ({
+      ok: false,
+      http_status: 429,
+      error_code: "rate_limited",
+      error: "image generation limit reached",
+      retry_after: 7200,
+    }),
+  });
+
+  assert.equal(res.status, 429);
+  const body = await res.json();
+  assert.equal(body.error.code, "pool_quota_exhausted");
+  assert.match(body.error.message, /额度都已用完/);
+  // The wait is surfaced so a caller knows when it is worth coming back.
+  assert.equal(res.headers.get("retry-after"), "7200");
+});
+
+test("a pool with a non-quota failure answers 503 so the caller retries", async () => {
+  // One account failed for a reason that is not quota; the pool must not claim
+  // it is exhausted, because a retry may well succeed.
+  const a = { email: "e1@example.com", password: "p", totp: seed, accessToken: jwt(3600, "e1@example.com") };
+  const b = { email: "e2@example.com", password: "p", totp: seed, accessToken: jwt(3600, "e2@example.com") };
+
+  const res = await poolFetch(CODEX_BASE + "/images/generations", {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-image-2", prompt: "a cat" }),
+  }, {
+    read: async () => [a, b],
+    statsFile: null,
+    settingsReader: async () => createDefaultSettings(),
+    runWorker: async () => ({
+      ok: false,
+      http_status: 502,
+      error_code: "upstream_error",
+      error: "upstream hiccup",
+    }),
+  });
+
+  assert.equal(res.status, 503);
+  const body = await res.json();
+  assert.notEqual(body.error.code, "pool_quota_exhausted");
+  assert.equal(res.headers.get("retry-after"), null);
+});
+
+test("quota exhaustion on one account plus a transient failure on another stays 503", async () => {
+  // Mixed signals mean we cannot assert the pool is out of quota, so the
+  // conservative answer is retryable rather than terminal.
+  const a = { email: "m1@example.com", password: "p", totp: seed, accessToken: jwt(3600, "m1@example.com") };
+  const b = { email: "m2@example.com", password: "p", totp: seed, accessToken: jwt(3600, "m2@example.com") };
+  let calls = 0;
+
+  const res = await poolFetch(CODEX_BASE + "/images/generations", {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-image-2", prompt: "a cat" }),
+  }, {
+    read: async () => [a, b],
+    statsFile: null,
+    settingsReader: async () => createDefaultSettings(),
+    runWorker: async () => {
+      calls++;
+      return calls === 1
+        ? { ok: false, http_status: 429, error_code: "rate_limited", error: "limit", retry_after: 60 }
+        : { ok: false, http_status: 502, error_code: "upstream_error", error: "boom" };
+    },
+  });
+
+  assert.equal(res.status, 503);
+  const body = await res.json();
+  assert.notEqual(body.error.code, "pool_quota_exhausted");
+});
+
 test("pool events log records the attempt without leaking emails or tokens", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gptfree-events-"));
   const eventsFile = join(dir, "pool-events.jsonl");
