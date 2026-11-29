@@ -14,7 +14,7 @@ import {
 import { runQuotaSweep, startQuotaSweep } from "../lib/quota-sweep.mjs";
 import { createInMemoryStatsStore } from "../lib/pool-stats.mjs";
 import { accountSlotTag } from "../lib/pool-connection.mjs";
-import { rotateAccountsForTest } from "../lib/codex-pool.mjs";
+import { orderTextAccountsForTest, rotateAccountsForTest } from "../lib/codex-pool.mjs";
 import { createGuiService } from "../lib/gui-service.mjs";
 
 /** A JWT that looks like a Codex-capable token (has chatgpt_account_id). */
@@ -24,6 +24,17 @@ function codexToken() {
     exp: Math.floor(Date.now() / 1000) + 3600,
     client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
     "https://api.openai.com/auth": { chatgpt_account_id: "acct_1" },
+  })).toString("base64url");
+  return `${header}.${payload}.sig`;
+}
+
+/** A JWT that only works through the ChatGPT Web conversation API. */
+function webToken() {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    client_id: "app_2SKx67EdpoN0G6j64rFvigXD",
+    "https://api.openai.com/profile": { email: "web@example.com" },
   })).toString("base64url");
   return `${header}.${payload}.sig`;
 }
@@ -463,6 +474,161 @@ test("GUI sweep endpoint runs one pass over the pool", async () => {
     const summary = await harness.api("sweep/run", {});
     assert.equal(summary.checked, 1);
     assert.equal(probed, 1);
+  } finally {
+    await harness.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// --- chat (text) pinning -------------------------------------------------
+
+test("chat settings default to no pin and prefer Codex accounts", () => {
+  const defaults = createDefaultSettings();
+  assert.deepEqual(defaults.text.pinnedSlots, []);
+  assert.equal(defaults.text.fallbackToOthers, true);
+  assert.equal(defaults.text.preferCodex, true);
+  assert.deepEqual(normalizeSettings(defaults), defaults);
+});
+
+test("chat pins accept only slot hashes, never an email", () => {
+  const good = accountSlotTag("someone@example.com");
+  const parsed = normalizeSettings({
+    text: {
+      pinnedSlots: [good, "someone@example.com", "sZZ", 123, good, ""],
+    },
+  });
+  assert.deepEqual(parsed.text.pinnedSlots, [good]);
+  // A hand-edited singular key still works instead of being dropped.
+  assert.deepEqual(normalizeSettings({ text: { pinnedSlot: good } }).text.pinnedSlots, [good]);
+});
+
+test("saving chat settings preserves the image rotation block and vice versa", () => {
+  const current = mergeSettings(null, {
+    rotation: { strategy: "quotaFirst", skipRateLimited: false },
+    sweep: { intervalMinutes: 45 },
+  });
+  const afterText = mergeSettings(current, { text: { pinnedSlots: [accountSlotTag("a@example.com")] } });
+  assert.equal(afterText.rotation.strategy, "quotaFirst");
+  assert.equal(afterText.rotation.skipRateLimited, false);
+  assert.equal(afterText.sweep.intervalMinutes, 45);
+  const afterRotation = mergeSettings(afterText, { rotation: { strategy: "roundRobin" } });
+  assert.equal(afterRotation.text.pinnedSlots.length, 1);
+});
+
+test("orderTextAccounts puts pinned slots first, then prefers Codex tokens", () => {
+  const a = { email: "a@example.com", accessToken: codexToken() };
+  const b = { email: "b@example.com", accessToken: webToken() };
+  const c = { email: "c@example.com", accessToken: codexToken() };
+  const d = { email: "d@example.com", accessToken: webToken() };
+  const ordered = orderTextAccountsForTest([b, a, d, c], {
+    pinnedSlots: [accountSlotTag(d.email)],
+    preferCodex: true,
+    fallbackToOthers: true,
+  });
+  assert.equal(ordered[0], d, "the pinned Web account still leads");
+  // Codex before Web among the rest, relative order kept.
+  assert.deepEqual(ordered.slice(1), [a, c, b]);
+
+  const codexFirst = orderTextAccountsForTest([b, a, d, c], { preferCodex: true });
+  assert.deepEqual(codexFirst, [a, c, b, d]);
+  const noPreference = orderTextAccountsForTest([b, a, d, c], { preferCodex: false });
+  assert.deepEqual(noPreference, [b, a, d, c]);
+});
+
+test("a stale chat pin degrades to the normal queue instead of failing", () => {
+  const a = { email: "a@example.com", accessToken: codexToken() };
+  const b = { email: "b@example.com", accessToken: webToken() };
+  const ordered = orderTextAccountsForTest([a, b], {
+    pinnedSlots: [accountSlotTag("deleted@example.com")],
+    fallbackToOthers: true,
+  });
+  assert.deepEqual(ordered, [a, b]);
+});
+
+test("a pinned set with fallback off only offers the pinned accounts", () => {
+  const a = { email: "a@example.com", accessToken: codexToken() };
+  const b = { email: "b@example.com", accessToken: codexToken() };
+  const pinned = accountSlotTag(b.email);
+  const ordered = orderTextAccountsForTest([a, b], {
+    pinnedSlots: [pinned],
+    fallbackToOthers: false,
+  });
+  assert.deepEqual(ordered.map((x) => x.email), [b.email]);
+});
+
+test("chat pins never feed the image rotation and image quota never parks chat", () => {
+  // The two orderings are independent: a chat pin must not reorder images, and
+  // an exhausted image quota must not push a chattable account to the back.
+  const a = { email: "a@example.com", accessToken: codexToken() };
+  const b = { email: "b@example.com", accessToken: codexToken() };
+  const stats = {
+    accounts: { [accountSlotTag(a.email)]: { imageQuota: 0, limitedUntil: null } },
+  };
+  const imageOrder = rotateAccountsForTest([a, b], stats, {
+    strategy: "roundRobin", skipRateLimited: true,
+    preferredSlot: accountSlotTag(b.email), respectPreferredSlot: true,
+  });
+  assert.equal(imageOrder[imageOrder.length - 1].email, a.email, "no quota => parked for images");
+
+  const chatOrder = orderTextAccountsForTest([a, b], { pinnedSlots: [accountSlotTag(a.email)] });
+  assert.equal(chatOrder[0].email, a.email, "a quota-dead account can still chat first");
+});
+
+// --- chat settings through the GUI service -------------------------------
+
+test("GUI settings endpoint returns chat accounts without leaking emails", async () => {
+  const dir = await tempDir("gui-text");
+  const slot = accountSlotTag("chat@example.com");
+  const harness = await openService({
+    poolRead: async () => [
+      { email: "chat@example.com", accessToken: codexToken(), password: "p", totp: "t" },
+    ],
+    statsStore: createInMemoryStatsStore(),
+    sessionFile: false,
+    settingsFile: join(dir, "pool-settings.json"),
+    eventsFile: join(dir, "pool-events.jsonl"),
+    startSweep: null,
+  });
+  try {
+    const saved = await harness.api("settings", {
+      text: { pinnedSlots: [slot], fallbackToOthers: false, preferCodex: true },
+    });
+    assert.deepEqual(saved.settings.text.pinnedSlots, [slot]);
+    assert.equal(saved.settings.text.fallbackToOthers, false);
+    assert.ok(Array.isArray(saved.accounts));
+    assert.equal(saved.accounts[0].slotTag, slot);
+    assert.equal(saved.accounts[0].pinned, true);
+    // The label is the plugin's usual masked form (local part starred). The raw
+    // address must never appear, and the settings file itself stores slot hashes.
+    assert.ok(!JSON.stringify(saved).includes("chat@example.com"), "no raw email in the payload");
+    assert.ok(!JSON.stringify(saved.settings).includes("@"), "settings block holds no address");
+    const onDisk = await readFile(join(dir, "pool-settings.json"), "utf8");
+    assert.ok(!onDisk.includes("@"), "the settings file stores slot hashes only");
+    assert.ok(onDisk.includes(slot));
+
+    const readBack = await harness.api("settings");
+    assert.deepEqual(readBack.settings.text.pinnedSlots, [slot]);
+  } finally {
+    await harness.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("saving settings invalidates the codex-pool settings cache", async () => {
+  const dir = await tempDir("gui-invalidate");
+  let invalidated = 0;
+  const harness = await openService({
+    poolRead: async () => [],
+    statsStore: createInMemoryStatsStore(),
+    sessionFile: false,
+    settingsFile: join(dir, "pool-settings.json"),
+    eventsFile: join(dir, "pool-events.jsonl"),
+    startSweep: null,
+    invalidateRotationCache: () => { invalidated++; },
+  });
+  try {
+    await harness.api("settings", { rotation: { strategy: "preferred" } });
+    assert.equal(invalidated, 1, "a save drops the cache so it applies immediately");
   } finally {
     await harness.close();
     await rm(dir, { recursive: true, force: true });

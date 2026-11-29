@@ -1,5 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   CODEX_BASE,
@@ -7,6 +10,7 @@ import {
   isCodexToken,
   isWebOnlyToken,
   poolFetch,
+  setPoolEventsFile,
 } from "../lib/codex-pool.mjs";
 import {
   clearTextCooldowns,
@@ -14,6 +18,8 @@ import {
   extractWebTextRequest,
   runWebTextWorker,
 } from "../lib/chatgpt-web-text.mjs";
+import { createDefaultSettings } from "../lib/pool-settings.mjs";
+import { accountSlotTag } from "../lib/pool-connection.mjs";
 
 function makeJwt(claims) {
   const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
@@ -237,4 +243,152 @@ test("poolFetch switches to Web text if reauth produces a Platform token and run
   assert.equal(isWebOnlyToken(oldCodex), false);
   assert.equal(isWebOnlyToken(renewedPlatform), true);
   assert.equal(codexCalls, 0);
+});
+
+// --- chat account selection (Codex preference + explicit pins) -----------
+
+function chatSettings(text = {}) {
+  const base = createDefaultSettings();
+  return { ...base, text: { ...base.text, ...text } };
+}
+
+async function readTextEvent(file) {
+  const raw = await readFile(file, "utf8");
+  return raw.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+}
+
+test("chat prefers Codex tokens and keeps a Web pin in front", async () => {
+  clearTextCooldowns();
+  const codexTok = codexJwt(3600, "acct_codex");
+  const webTok = platformJwt(3600, "web@example.com");
+  const webAccount = { email: "web@example.com", password: "p", totp: "t", accessToken: webTok };
+  const codexAccount = { email: "codex@example.com", password: "p", totp: "t", accessToken: codexTok };
+  const seen = [];
+
+  // Codex account listed first in the vault: with preferCodex it must answer.
+  const res = await poolFetch(`${CODEX_BASE}/responses`, {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-6-luna", input: "hi", stream: false }),
+  }, {
+    read: async () => [webAccount, codexAccount],
+    settingsReader: async () => chatSettings({ preferCodex: true }),
+    fetcher: async (url, init) => {
+      seen.push({ kind: "codex", auth: init.headers.get("Authorization") });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+    webTextRunner: async (payload) => {
+      seen.push({ kind: "web", token: payload.access_token });
+      return { ok: true, text: "web answer" };
+    },
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(seen.length, 1, "only one account is used for a healthy turn");
+  assert.equal(seen[0].kind, "codex", "the Codex token answers first");
+  assert.match(seen[0].auth, new RegExp(codexTok));
+
+  // Pinning the Web account must beat the Codex preference.
+  seen.length = 0;
+  const pinnedRes = await poolFetch(`${CODEX_BASE}/responses`, {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-6-luna", input: "hi", stream: false }),
+  }, {
+    read: async () => [codexAccount, webAccount],
+    settingsReader: async () => chatSettings({
+      preferCodex: true,
+      pinnedSlots: [accountSlotTag(webAccount.email)],
+    }),
+    fetcher: async () => {
+      seen.push({ kind: "codex" });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+    webTextRunner: async (payload) => {
+      seen.push({ kind: "web", token: payload.access_token });
+      return { ok: true, text: "pinned web answer" };
+    },
+  });
+  assert.equal(pinnedRes.status, 200);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].kind, "web", "a pinned Web account is not overtaken by a Codex account");
+  assert.equal(seen[0].token, webTok);
+});
+
+test("a failing pinned chat account fails over and writes a pinned text_call event", async () => {
+  clearTextCooldowns();
+  const dir = await mkdtemp(join(tmpdir(), "gptfree-text-pin-"));
+  const eventsFile = join(dir, "pool-events.jsonl");
+  setPoolEventsFile(eventsFile);
+  try {
+    const pinnedTok = platformJwt(3600, "pinned@example.com");
+    const spareTok = platformJwt(3600, "spare@example.com");
+    const pinned = { email: "pinned@example.com", password: "p", totp: "t", accessToken: pinnedTok };
+    const spare = { email: "spare@example.com", password: "p", totp: "t", accessToken: spareTok };
+    const calls = [];
+
+    const res = await poolFetch(`${CODEX_BASE}/responses`, {
+      method: "POST",
+      body: JSON.stringify({ model: "gpt-6-luna", input: "hi", stream: false }),
+    }, {
+      read: async () => [spare, pinned],
+      settingsReader: async () => chatSettings({
+        preferCodex: false,
+        pinnedSlots: [accountSlotTag(pinned.email)],
+      }),
+      webTextRunner: async (payload) => {
+        calls.push(payload.access_token);
+        if (payload.access_token === pinnedTok) {
+          return { ok: false, http_status: 429, error_code: "rate_limited", error: "slow down", retry_after: 30 };
+        }
+        return { ok: true, text: "spare answered" };
+      },
+    });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(calls, [pinnedTok, spareTok], "pinned first, then the fallback");
+
+    const events = await readTextEvent(eventsFile);
+    const textEvents = events.filter((e) => e.event === "text_call");
+    assert.equal(textEvents.length, 2);
+    assert.equal(textEvents[0].slot, accountSlotTag(pinned.email));
+    assert.equal(textEvents[0].pinned, true);
+    assert.equal(textEvents[0].ok, false);
+    assert.equal(textEvents[0].rateLimited, true);
+    assert.equal(textEvents[1].pinned, false);
+    assert.equal(textEvents[1].ok, true);
+    assert.ok(!JSON.stringify(textEvents).includes("@"), "events carry slot hashes, not emails");
+  } finally {
+    setPoolEventsFile(null);
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("fallbackToOthers=false keeps a losing pin fatal instead of silently using others", async () => {
+  clearTextCooldowns();
+  const pinnedTok = platformJwt(3600, "only@example.com");
+  const pinned = { email: "only@example.com", password: "p", totp: "t", accessToken: pinnedTok };
+  const spare = {
+    email: "unused@example.com", password: "p", totp: "t",
+    accessToken: platformJwt(3600, "unused@example.com"),
+  };
+  const calls = [];
+
+  const res = await poolFetch(`${CODEX_BASE}/responses`, {
+    method: "POST",
+    body: JSON.stringify({ model: "gpt-6-luna", input: "hi", stream: false }),
+  }, {
+    read: async () => [pinned, spare],
+    settingsReader: async () => chatSettings({
+      preferCodex: false,
+      fallbackToOthers: false,
+      pinnedSlots: [accountSlotTag(pinned.email)],
+    }),
+    webTextRunner: async (payload) => {
+      calls.push(payload.access_token);
+      return { ok: false, http_status: 429, error_code: "rate_limited", error: "nope", retry_after: 30 };
+    },
+  });
+
+  assert.equal(res.status, 429);
+  assert.deepEqual(calls, [pinnedTok], "the spare account is never tried");
+  clearTextCooldowns();
 });

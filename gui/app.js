@@ -36,6 +36,7 @@
   let preview = null, previewSource = "", lastSeq = 0, polling = null, busy = false, poolBusy = false, checkingDraft = false, activeTab = "import";
   const jobStates = new Map();
   const rowMessages = new Map();
+  const TEXT_HINT_NONE = "未指定：聊天跟随 Magpie 当前选中的账号，失败后按顺序换号。";
   // Magpie restarts its plugin host about once an hour (community plugin
   // auto-update). The page outlives that restart, so a request can be refused
   // with an expired page capability. Instead of leaving an error banner for the
@@ -796,8 +797,92 @@
     $("sweepHint").textContent = sweepHintText(settings, data.sweep);
     const strategy = (data.strategies || []).find((s) => s.id === settings.rotation.strategy);
     $("policyHint").textContent = strategy
-      ? `当前生效：${strategy.name}。${settings.rotation.skipRateLimited ? "限流账号自动排到队尾。" : "注意：已关闭跳过限流账号，耗尽额度的账号仍可能被尝试。"}`
+      ? `当前生效（仅影响生图）：${strategy.name}。` +
+        (settings.rotation.skipRateLimited ? "限流账号自动排到队尾。" : "注意：已关闭跳过限流账号，额度耗尽的账号仍可能被尝试。")
       : "";
+    applyTextPolicyToForm(data);
+  }
+
+  // --- chat (text) accounts -----------------------------------------------
+  let chatSelection = new Set();
+
+  function renderTextAccounts(rows, pinned) {
+    const host = $("textAccountList");
+    const list = Array.isArray(rows) ? rows : [];
+    if (!list.length) {
+      host.replaceChildren(el("div", "text-account-empty", "号池里还没有账号；导入后这里会出现可勾选的账号。"));
+      return;
+    }
+    host.replaceChildren(...list.map((row) => {
+      const on = pinned ? pinned.has(row.slotTag) : chatSelection.has(row.slotTag);
+      const item = el("label", "text-account" + (on ? " selected" : ""));
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = on;
+      box.value = row.slotTag;
+      box.addEventListener("change", () => {
+        if (box.checked) chatSelection.add(row.slotTag);
+        else chatSelection.delete(row.slotTag);
+        item.classList.toggle("selected", box.checked);
+        $("textPinHint").textContent = textSelectionHint();
+      });
+      const meta = el("span", "text-account-meta");
+      const quota = typeof row.imageQuota === "number"
+        ? `生图额度 ${row.imageQuota}`
+        : "生图额度未检测";
+      meta.textContent = `${quota} · ${row.tokenState === "unexpired_unverified" ? "可登录" : "需重登"}`;
+      item.append(box, el("span", "text-account-label", row.label || row.slotTag), meta);
+      return item;
+    }));
+  }
+
+  function textSelectionHint() {
+    if (!chatSelection.size) return TEXT_HINT_NONE;
+    const labels = Array.from(chatSelection).map((slot) => {
+      const row = (policyState?.accounts || []).find((a) => a.slotTag === slot);
+      return row?.label || slot;
+    });
+    return `已勾选 ${chatSelection.size} 个聊天账号：${labels.join("、")}。生图不受影响。`;
+  }
+
+  function applyTextPolicyToForm(data) {
+    const text = (data.settings && data.settings.text) || {};
+    chatSelection = new Set(Array.isArray(text.pinnedSlots) ? text.pinnedSlots : []);
+    $("textPreferCodex").checked = text.preferCodex !== false;
+    $("textFallback").checked = text.fallbackToOthers !== false;
+    if (data.accounts) policyState.accounts = data.accounts;
+    renderTextAccounts(data.accounts, chatSelection);
+    $("textPinHint").textContent = chatSelection.size
+      ? textSelectionHint()
+      : (data.text?.hint || TEXT_HINT_NONE);
+  }
+
+  async function saveTextPolicy() {
+    if (!policyState) return;
+    const next = {
+      text: {
+        pinnedSlots: Array.from(chatSelection),
+        preferCodex: $("textPreferCodex").checked,
+        fallbackToOthers: $("textFallback").checked,
+      },
+    };
+    try {
+      setTextBusy(true);
+      const saved = await api("settings", next);
+      applyPolicyToForm(saved);
+      notice(chatSelection.size
+        ? `聊天账号已保存：${chatSelection.size} 个账号优先用于文字对话。`
+        : "已清空聊天名单，聊天跟随 Magpie 当前选中的账号。");
+    } catch (err) {
+      notice("保存失败：" + err.message, true);
+    } finally {
+      setTextBusy(false);
+    }
+  }
+
+  function setTextBusy(next) {
+    $("saveTextPolicy").disabled = next;
+    $("saveTextPolicy").textContent = next ? "保存中…" : "保存聊天设置";
   }
 
   async function loadPolicy() {
@@ -909,16 +994,18 @@
       !onlyFailures || event.ok === false || event.rateLimited === true || event.event === "quota_sweep");
     if (!rows.length) {
       host.replaceChildren(el("div", "log-empty",
-        onlyFailures ? "没有失败记录 —— 账号一直都能正常出图。" : "还没有日志；发生一次生图或巡检后就会出现。"));
+        onlyFailures ? "没有失败记录 —— 账号一直都能正常出图。" : "还没有日志；发生一次生图、聊天或巡检后就会出现。"));
       return;
     }
     host.replaceChildren(...rows.slice().reverse().map((event) => {
       const info = describeEvent(event);
       const row = el("div", "log-row");
       const slot = event.slot ? ` ${event.slot}` : "";
+      const kind = event.event === "image_call" ? "生图"
+        : (event.event === "text_call" ? (event.pinned ? "文字·钉" : "文字") : "巡检");
       row.append(
         el("span", "log-time", formatEventTime(event.t)),
-        el("span", "log-slot", (event.event === "image_call" ? "生图" : "巡检") + slot),
+        el("span", "log-slot", kind + slot),
         el("span", "log-" + info.level, info.text),
       );
       return row;
@@ -1026,6 +1113,7 @@
     $("refreshStatsQuota")?.addEventListener("click", () => refreshAccounts({ all: true, quotaOnly: true }));
     $("reloadStats")?.addEventListener("click", loadStats);
     $("savePolicy")?.addEventListener("click", savePolicy);
+    $("saveTextPolicy")?.addEventListener("click", saveTextPolicy);
     $("runSweep")?.addEventListener("click", runSweepNow);
     $("reloadLogs")?.addEventListener("click", loadLogs);
     $("logOnlyFailures")?.addEventListener("change", loadLogs);

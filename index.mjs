@@ -3,7 +3,7 @@
  * GUI entry runs in the plugin-host and serves its own sandboxed page.
  * Primary import & management live in the left-sidebar page (GPT号池).
  */
-import { CODEX_BASE, discoverPoolModels, poolFetch } from "./lib/codex-pool.mjs";
+import { CODEX_BASE, discoverPoolModels, invalidateSettingsCache, poolFetch } from "./lib/codex-pool.mjs";
 import { GUI_PORT, startGuiServer } from "./lib/gui-service.mjs";
 import { createPoolConnector, POOL_MARKER, POOL_PROVIDER } from "./lib/pool-connection.mjs";
 import { nativeImportMethod } from "./lib/provider-native-signin.mjs";
@@ -40,7 +40,11 @@ export const GPTFreeGuiPlugin = async (ctx, options) => {
     throw new Error("GPT号池 GUI: invalid service port");
   const connection = ensurePoolConnector(ctx) || createPoolConnector(ctx.client);
   try {
-    await startGuiServer({ port, onPoolChange: () => connection.sync() });
+    await startGuiServer({
+      port,
+      onPoolChange: () => connection.sync(),
+      invalidateSettingsCache,
+    });
   } catch (error) {
     // The GUI port is normally held by the previous host, which is still
     // shutting down: a host restart overlaps the two for a moment. The

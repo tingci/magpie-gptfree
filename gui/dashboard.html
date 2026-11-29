@@ -28,7 +28,7 @@
         <button type="button" role="tab" class="tab active" aria-selected="true" data-tab="import">批量导入</button>
         <button type="button" role="tab" class="tab" aria-selected="false" data-tab="pool">我的账号池 <span id="poolCount" class="count">—</span></button>
         <button type="button" role="tab" class="tab" aria-selected="false" data-tab="stats">额度统计</button>
-        <button type="button" role="tab" class="tab" aria-selected="false" data-tab="policy">轮转策略与日志</button>
+        <button type="button" role="tab" class="tab" aria-selected="false" data-tab="policy">生图策略与聊天账号</button>
       </div>
       <section id="importPanel" class="panel" role="tabpanel">
         <div class="section-head"><h2><span class="step">01</span> 批量导入账号</h2>
@@ -193,20 +193,44 @@
       </section>
       <section id="policyPanel" class="panel hidden" role="tabpanel">
         <div class="section-head">
-          <h2>轮转策略</h2>
+          <h2>生图轮转策略</h2>
           <div class="pool-actions">
             <button id="savePolicy" type="button" class="btn primary small">保存策略</button>
           </div>
         </div>
-        <p class="muted tiny">决定一次生图请求先试哪个账号。无论选哪种策略，<strong>额度耗尽或正在冷却的账号都会自动排到最后</strong>，不会再有"每次都撞同一个号"的情况。</p>
-        <div id="strategyCards" class="strategy-cards" role="radiogroup" aria-label="轮转策略"></div>
+        <p class="muted tiny">
+          <strong>这里只管画图。</strong>决定一次<strong>生图</strong>请求先试哪个账号，与文字聊天无关——
+          聊天账号在下面的「文字对话账号」里单独设置。无论选哪种策略，
+          <strong>额度耗尽或正在冷却的账号都会自动排到最后</strong>，不会再有"每次都撞同一个号"的情况。
+        </p>
+        <div id="strategyCards" class="strategy-cards" role="radiogroup" aria-label="生图轮转策略"></div>
         <div class="policy-options">
           <label class="inline-check"><input type="checkbox" id="skipRateLimited">
-            <span>跳过限流账号：额度为 0 或冷却未到期的账号排到队尾</span></label>
+            <span>跳过限流账号：生图额度为 0 或冷却未到期的账号排到队尾</span></label>
           <label class="inline-check"><input type="checkbox" id="respectPreferredSlot">
-            <span>尊重 Magpie 的首选账号：在 Providers 里设为首选的那个账号优先</span></label>
+            <span>尊重 Magpie 的首选账号：在 Providers 里设为首选的那个账号先生图（仅「首选优先」生效）</span></label>
         </div>
         <p id="policyHint" class="muted tiny"></p>
+
+        <div class="section-head with-top">
+          <h2>文字对话账号</h2>
+          <div class="pool-actions">
+            <button id="saveTextPolicy" type="button" class="btn primary small">保存聊天设置</button>
+          </div>
+        </div>
+        <p class="muted tiny">
+          <strong>这里只管聊天。</strong>勾选的账号会<strong>优先</strong>用来回答文字对话，生图仍按上面的策略走，
+          两边互不影响。聊天不消耗生图额度，所以额度为 0 的账号照样可以聊天。
+        </p>
+        <div class="policy-options">
+          <label class="inline-check"><input type="checkbox" id="textPreferCodex">
+            <span>优先用 Codex 账号聊天：这类账号能调工具、上下文 20 万；网页号只能普通对话</span></label>
+          <label class="inline-check"><input type="checkbox" id="textFallback">
+            <span>勾选的账号忙不过来或失败时，自动换其它账号（关掉就只用勾选的，全挂了就报错）</span></label>
+        </div>
+        <p class="muted tiny">勾选下面的账号＝把它们加入「聊天优先名单」。不勾任何账号＝跟随 Magpie 里当前选中的账号。</p>
+        <div id="textAccountList" class="text-account-list" role="group" aria-label="聊天优先账号"></div>
+        <p id="textPinHint" class="muted tiny"></p>
 
         <div class="section-head with-top">
           <h2>定时额度巡检</h2>
@@ -214,7 +238,7 @@
             <button id="runSweep" type="button" class="btn secondary small">立即巡检一次</button>
           </div>
         </div>
-        <p class="muted tiny">后台定期向 chatgpt.com 读取每个账号的剩余生图额度（只调用 <code>/conversation/init</code>，<strong>不消耗生图次数</strong>），让号池不再依赖几天前的旧数字。</p>
+        <p class="muted tiny">后台定期向 chatgpt.com 读取每个账号的剩余生图额度（只调用 <code>/conversation/init</code>，<strong>不消耗生图次数</strong>），让号池不再依赖几天前的旧数字。刚检测过的账号会自动跳过。</p>
         <div class="policy-options">
           <label class="inline-check"><input type="checkbox" id="sweepEnabled">
             <span>启用定时巡检</span></label>
@@ -240,7 +264,7 @@
             <button id="copyLogs" type="button" class="btn secondary small">复制全部</button>
           </div>
         </div>
-        <p class="muted tiny">每次账号尝试一行，含账号哈希标签、结果与错误码；<strong>不含邮箱、密码、Token 或 URL</strong>。排查"为什么没换号"直接看这里。</p>
+        <p class="muted tiny">每次账号尝试一行，含账号哈希标签、结果与错误码；<strong>不含邮箱、密码、Token 或 URL</strong>。带「钉」标记的是你勾选的聊天账号在答话。排查"为什么没换号"直接看这里。</p>
         <div class="log-toolbar">
           <label class="inline-check"><input type="checkbox" id="logOnlyFailures"> <span>只看失败</span></label>
           <select id="logLimit" class="log-limit" aria-label="日志条数">

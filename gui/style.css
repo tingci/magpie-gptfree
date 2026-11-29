@@ -225,3 +225,13 @@ footer { text-align: center; margin-top: 18px; color: var(--muted); font-size: 1
 .log-warn { color: var(--warn) }
 .log-code { color: var(--muted) }
 .log-empty { color: var(--muted); text-align: center; padding: 22px 0 }
+
+/* --- chat (text) pinned accounts --------------------------------------- */
+.text-account-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(268px, 1fr)); gap: 8px; margin: 12px 0 10px }
+.text-account { display: flex; align-items: center; gap: 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); padding: 9px 11px; cursor: pointer; font-size: 12.5px; transition: border-color .15s ease, background .15s ease }
+.text-account:hover { border-color: var(--accent) }
+.text-account.selected { border-color: var(--accent); background: var(--accent-weak) }
+.text-account input { margin: 0; flex: 0 0 auto }
+.text-account-label { font-weight: 600; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.text-account-meta { color: var(--muted); font-size: 11px; flex: 0 0 auto }
+.text-account-empty { color: var(--muted); font-size: 12px; padding: 12px 0 }
