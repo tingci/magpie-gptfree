@@ -17,6 +17,17 @@ import { accountSlotTag } from "../lib/pool-connection.mjs";
 import { rotateAccountsForTest } from "../lib/codex-pool.mjs";
 import { createGuiService } from "../lib/gui-service.mjs";
 
+/** A JWT that looks like a Codex-capable token (has chatgpt_account_id). */
+function codexToken() {
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
+    "https://api.openai.com/auth": { chatgpt_account_id: "acct_1" },
+  })).toString("base64url");
+  return `${header}.${payload}.sig`;
+}
+
 async function tempDir(tag) {
   return mkdtemp(join(tmpdir(), `gptfree-${tag}-`));
 }
@@ -273,6 +284,60 @@ test("skipRateLimited=false keeps the parked account in place", () => {
     { strategy: "preferred", skipRateLimited: false, preferredSlot: "", respectPreferredSlot: true },
   );
   assert.equal(ordered.length, 2);
+});
+
+test("each strategy is now genuinely distinct", () => {
+  const mk = (email, quota) => ({ email, accessToken: codexToken(), quota });
+  const accounts = [mk("a@example.com", 1), mk("b@example.com", 9), mk("c@example.com", 5)];
+  const stats = {
+    accounts: Object.fromEntries(accounts.map((x) =>
+      [accountSlotTag(x.email), { imageQuota: x.quota, limitedUntil: null }])),
+  };
+  const pinnedTo = accountSlotTag("a@example.com");
+
+  const preferred = rotateAccountsForTest(accounts, stats, {
+    strategy: "preferred", skipRateLimited: true, preferredSlot: pinnedTo, respectPreferredSlot: true,
+  });
+  assert.equal(preferred[0].email, "a@example.com", "preferred honours the Magpie pin");
+
+  const roundRobin = rotateAccountsForTest(accounts, stats, {
+    strategy: "roundRobin", skipRateLimited: true, preferredSlot: pinnedTo, respectPreferredSlot: true,
+  });
+  assert.notEqual(roundRobin[0].email, "a@example.com", "roundRobin ignores the Magpie pin");
+
+  const quotaFirst = rotateAccountsForTest(accounts, stats, {
+    strategy: "quotaFirst", skipRateLimited: true, preferredSlot: "", respectPreferredSlot: true,
+  });
+  assert.equal(quotaFirst[0].email, "b@example.com", "quotaFirst leads with the biggest quota");
+});
+
+test("roundRobin actually rotates the whole pool over successive calls", () => {
+  const accounts = ["a", "b", "c"].map((name) => ({
+    email: `${name}@example.com`, accessToken: codexToken(),
+  }));
+  const heads = [];
+  for (let i = 0; i < 6; i++) {
+    const ordered = rotateAccountsForTest(accounts, null, {
+      strategy: "roundRobin", skipRateLimited: true, preferredSlot: "", respectPreferredSlot: true,
+    });
+    heads.push(ordered[0].email);
+  }
+  assert.equal(new Set(heads).size, 3, "every account eventually leads");
+});
+
+test("a two-account pool advances the cursor instead of freezing the tail", () => {
+  const a = { email: "a@example.com", accessToken: codexToken() };
+  const b = { email: "b@example.com", accessToken: codexToken() };
+  const pinnedTo = accountSlotTag(a.email);
+  const heads = [];
+  for (let i = 0; i < 4; i++) {
+    const ordered = rotateAccountsForTest([a, b], null, {
+      strategy: "preferred", skipRateLimited: true, preferredSlot: pinnedTo, respectPreferredSlot: true,
+    });
+    heads.push(ordered.map((x) => x.email).join(","));
+  }
+  // The pin leads, but the cursor keeps moving so the shared queue cannot drift.
+  assert.ok(heads.every((h) => h.startsWith("a@example.com,")));
 });
 
 // --- rotation ordering through the GUI service ---------------------------

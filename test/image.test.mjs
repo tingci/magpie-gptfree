@@ -8,6 +8,7 @@ import {
   CODEX_BASE, discoverPoolModels, poolFetch, probeAccountImageQuota, refreshPoolAccount,
   setPoolEventsFile,
 } from "../lib/codex-pool.mjs";
+import { createDefaultSettings } from "../lib/pool-settings.mjs";
 import {
   IMAGE_MODEL_ID,
   buildImageModelCatalog,
@@ -191,6 +192,9 @@ test("poolFetch /images/generations supports 401 reauth, 429/502 failover, prefe
   }, {
     read: async () => [accA, accB],
     preferredSlot: slotB,
+    // Pin the settings so the developer's own pool-settings.json can never
+    // decide what this test asserts.
+    settingsReader: async () => createDefaultSettings(),
     reauthenticate: async (account) => {
       reauthCalls++;
       return { ...account, accessToken: renewedB };
@@ -627,6 +631,7 @@ test("poolFetch image generation updates stats, avoids double-fail on 401 reauth
     read: async () => [accA, accB],
     preferredSlot: slotA,
     statsStore: store,
+    settingsReader: async () => createDefaultSettings(),
     reauthenticate: async (a) => ({ ...a, accessToken: renewedB }),
     runWorker: async (payload) => {
       if (payload.access_token === accA.accessToken) {
@@ -659,6 +664,7 @@ test("poolFetch image generation updates stats, avoids double-fail on 401 reauth
     read: async () => [accA, accB],
     preferredSlot: slotA,
     statsStore: store,
+    settingsReader: async () => createDefaultSettings(),
     runWorker: async (payload) => {
       callOrder.push(payload.access_token);
       return {
