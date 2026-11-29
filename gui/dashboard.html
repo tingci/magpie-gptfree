@@ -31,6 +31,39 @@
         <button type="button" role="tab" class="tab" aria-selected="false" data-tab="policy">生图策略与聊天账号</button>
       </div>
       <section id="importPanel" class="panel" role="tabpanel">
+        <div id="oauthCard" class="oauth-card">
+          <div class="section-head">
+            <div>
+              <h2><span class="step">OAuth</span> 网页登录授权</h2>
+              <p class="muted tiny">
+                在浏览器里<strong>自己</strong>登录 ChatGPT 完成授权，再把回调地址贴回来入池。
+                这条路径用来救<strong>自动登录被拒</strong>的账号（报 <code>mfa_verify_failed_403</code>），
+                而且拿到的是 Codex 账号令牌——能调工具、上下文更大。
+              </p>
+            </div>
+            <button id="oauthStart" type="button" class="btn primary small">生成授权链接</button>
+          </div>
+          <div id="oauthBox" class="oauth-box hidden">
+            <div id="oauthWaitingArea" class="oauth-waiting">
+              <div class="oauth-url-row">
+                <input id="oauthUrlInput" type="text" readonly spellcheck="false" aria-label="网页授权链接">
+                <button id="oauthOpen" type="button" class="btn primary small">打开网页授权</button>
+                <button id="oauthCopy" type="button" class="btn secondary small">复制链接</button>
+                <button id="oauthCancel" type="button" class="btn secondary small">取消</button>
+              </div>
+              <div id="oauthStatus" class="muted tiny" role="status">等待网页完成登录授权…</div>
+              <div class="oauth-callback-row">
+                <input id="oauthCallbackInput" type="text" spellcheck="false" autocomplete="off"
+                  placeholder="若在其他浏览器/远程授权或未自动回传，粘贴跳转后的完整回调地址（http://localhost:1455/auth/callback?code=...）">
+                <button id="oauthSubmitCallback" type="button" class="btn secondary small">提交回调</button>
+              </div>
+            </div>
+            <div id="oauthResult" class="oauth-result hidden" role="status">
+              <span id="oauthResultText"></span>
+            </div>
+          </div>
+        </div>
+
         <div class="section-head"><h2><span class="step">01</span> 批量导入账号</h2>
           <span class="muted tiny">单批最多 100 条 · 可多次追加，累计支持 1000 个多账号轮询</span></div>
 

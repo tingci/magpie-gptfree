@@ -6,7 +6,7 @@
 import { CODEX_BASE, discoverPoolModels, invalidateSettingsCache, poolFetch } from "./lib/codex-pool.mjs";
 import { GUI_PORT, startGuiServer } from "./lib/gui-service.mjs";
 import { createPoolConnector, POOL_MARKER, POOL_PROVIDER } from "./lib/pool-connection.mjs";
-import { nativeImportMethod } from "./lib/provider-native-signin.mjs";
+import { nativeImportMethod, webOAuthMethod } from "./lib/provider-native-signin.mjs";
 
 let sharedClient = null;
 let sharedConnector = null;
@@ -97,15 +97,31 @@ export const GPTFreePoolPlugin = async (ctx = {}) => {
     auth: {
       provider: POOL_PROVIDER,
       maxConcurrency: 2,
-      // Native Magpie prompt & file chooser; never opens an external website.
+      // Two ways in, because they fail in different places:
+      //
+      // 1. webOAuthMethod — a real browser sign-in. This is the only path that
+      //    works for accounts whose 2FA state was changed by a third party and
+      //    now answer `mfa_verify_failed_403` to automated password+TOTP login.
+      //    It also yields a Codex token (tools, larger context) rather than a
+      //    Platform-only token.
+      // 2. nativeImportMethod — the TXT batch import with password+TOTP, which
+      //    stays the fastest way to fill a pool with many cheap accounts.
+      //
       // Multi-account management stays enabled so every pooled account gets its
       // own toggleable row in Magpie Providers.
-      methods: [nativeImportMethod({
-        ...(connector ? { server: () => startGuiServer({ port: GUI_PORT, onPoolChange: () => sharedConnector?.sync() }) } : {}),
-        syncPool: () => sharedConnector?.sync(),
-        claimSlotKey: (slot, key) => sharedConnector?.claimKey(slot, key),
-        activeKey: () => (sharedActiveKey ? sharedActiveKey() : ""),
-      })],
+      methods: [
+        webOAuthMethod({
+          syncPool: () => sharedConnector?.sync(),
+          claimSlotKey: (slot, key) => sharedConnector?.claimKey(slot, key),
+          activeKey: () => (sharedActiveKey ? sharedActiveKey() : ""),
+        }),
+        nativeImportMethod({
+          ...(connector ? { server: () => startGuiServer({ port: GUI_PORT, onPoolChange: () => sharedConnector?.sync() }) } : {}),
+          syncPool: () => sharedConnector?.sync(),
+          claimSlotKey: (slot, key) => sharedConnector?.claimKey(slot, key),
+          activeKey: () => (sharedActiveKey ? sharedActiveKey() : ""),
+        }),
+      ],
       async loader(getAuth) {
         const auth = await getAuth();
         if (auth?.type !== "api") return {};

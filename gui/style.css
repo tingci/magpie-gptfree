@@ -235,3 +235,15 @@ footer { text-align: center; margin-top: 18px; color: var(--muted); font-size: 1
 .text-account-label { font-weight: 600; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .text-account-meta { color: var(--muted); font-size: 11px; flex: 0 0 auto }
 .text-account-empty { color: var(--muted); font-size: 12px; padding: 12px 0 }
+
+/* --- browser OAuth sign-in --------------------------------------------- */
+.oauth-card { border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 16px 18px; margin-bottom: 18px }
+.oauth-card .section-head { margin-bottom: 4px }
+.oauth-box { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line) }
+.oauth-url-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px }
+.oauth-url-row input { flex: 1 1 320px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; font-size: 12px; padding: 7px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace }
+.oauth-callback-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px }
+.oauth-callback-row input { flex: 1 1 360px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; font-size: 12px; padding: 7px 10px }
+.oauth-waiting { display: block }
+.oauth-result { margin-top: 12px; padding: 10px 12px; border-radius: 9px; background: var(--accent-weak); font-size: 12.5px }
+.oauth-result.failed { background: transparent; border: 1px solid var(--bad); color: var(--bad) }

@@ -161,8 +161,11 @@ test("Magpie provider still exposes its native in-app import entry", async () =>
   const config = { provider: {} };
   await plug.config(config);
   assert("gptfree-pool" in config.provider);
-  assert.equal(plug.auth.methods.length, 1);
-  assert.equal(plug.auth.methods[0].type, "oauth");
+  // Browser OAuth + the native TXT import; the in-app import entry must remain.
+  assert.equal(plug.auth.methods.length, 2);
+  assert.ok(plug.auth.methods.some((m) => m.label.includes("TXT")));
+  assert.ok(plug.auth.methods.some((m) => m.label.includes("网页")));
+  for (const method of plug.auth.methods) assert.equal(method.type, "oauth");
 });
 
 test("runBatch invokes checkQuota best-effort after saving & reporting progress without failing batch", async () => {

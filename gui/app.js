@@ -1022,6 +1022,84 @@
     }
   }
 
+  // --- browser OAuth sign-in ---------------------------------------------
+  // The page never sees a token: it only carries the authorization URL out and
+  // the callback URL back, and polls whether the flow finished.
+  let oauthTimer = null;
+
+  function oauthStop() {
+    if (oauthTimer) { clearInterval(oauthTimer); oauthTimer = null; }
+  }
+
+  function oauthShowBox() {
+    $("oauthBox").classList.remove("hidden");
+    $("oauthWaitingArea").classList.remove("hidden");
+    $("oauthResult").classList.add("hidden");
+  }
+
+  function oauthResult(text, failed = false) {
+    const box = $("oauthResult");
+    box.classList.remove("hidden");
+    box.classList.toggle("failed", failed);
+    $("oauthResultText").textContent = text;
+    $("oauthWaitingArea").classList.add("hidden");
+  }
+
+  function oauthApplyStatus(data) {
+    if (!data || data.active === false) {
+      if (data && data.state === "done") {
+        oauthStop();
+        oauthResult(`已入池：${data.accountLabel || "账号"}` +
+          (typeof data.imageQuota === "number" ? `，生图额度 ${data.imageQuota}` : ""));
+        loadPool();
+      } else if (data && data.state === "failed") {
+        oauthStop();
+        oauthResult("授权失败：" + (data.error || "未知原因"), true);
+      }
+      return;
+    }
+    if (data.url) $("oauthUrlInput").value = data.url;
+    $("oauthStatus").textContent = data.callbackListening
+      ? "等待网页完成登录授权…（本机会自动接收回调）"
+      : "等待授权…（本机回调端口被占用，请在浏览器完成后把跳转地址贴到下面）";
+  }
+
+  async function oauthPoll() {
+    try {
+      oauthApplyStatus(await api("oauth/status"));
+    } catch { /* a poll failure is not fatal; the next tick retries */ }
+  }
+
+  async function oauthStart() {
+    try {
+      $("oauthStart").disabled = true;
+      oauthShowBox();
+      $("oauthStatus").textContent = "正在生成授权链接…";
+      const data = await api("oauth/start", {});
+      oauthApplyStatus(data);
+      oauthStop();
+      oauthTimer = setInterval(oauthPoll, 1500);
+    } catch (err) {
+      oauthResult("无法生成授权链接：" + err.message, true);
+    } finally {
+      $("oauthStart").disabled = false;
+    }
+  }
+
+  async function oauthSubmitCallback() {
+    const raw = ($("oauthCallbackInput").value || "").trim();
+    if (!raw) { notice("请先粘贴跳转后的回调地址", true); return; }
+    try {
+      const result = await api("oauth/callback", { callbackUrl: raw });
+      oauthApplyStatus(result.state ? result : { active: false, ...result });
+      if (result.state === "done") oauthResult(`已入池：${result.accountLabel || "账号"}`);
+      else oauthResult("授权失败：" + (result.error || "未知原因"), true);
+      if (result.state === "done") loadPool();
+    } catch (err) {
+      oauthResult("提交回调失败：" + err.message, true);
+    }
+  }
+
   function setup() {
     // Always shown INSIDE Magpie's plugin frame. Choosing a file loads its
     // contents directly into #pasteAccounts so errors can be edited in place.
@@ -1114,6 +1192,24 @@
     $("reloadStats")?.addEventListener("click", loadStats);
     $("savePolicy")?.addEventListener("click", savePolicy);
     $("saveTextPolicy")?.addEventListener("click", saveTextPolicy);
+    $("oauthStart")?.addEventListener("click", oauthStart);
+    $("oauthOpen")?.addEventListener("click", async () => {
+      try { await api("oauth/open", {}); }
+      catch (err) { notice("无法自动打开浏览器，请复制链接手动打开：" + err.message, true); }
+    });
+    $("oauthCopy")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText($("oauthUrlInput").value);
+        notice("授权链接已复制到剪贴板。");
+      } catch { notice("复制失败；请手动选中链接。", true); }
+    });
+    $("oauthSubmitCallback")?.addEventListener("click", oauthSubmitCallback);
+    $("oauthCancel")?.addEventListener("click", async () => {
+      oauthStop();
+      try { await api("oauth/cancel", {}); } catch {}
+      $("oauthBox").classList.add("hidden");
+      notice("已取消网页授权。");
+    });
     $("runSweep")?.addEventListener("click", runSweepNow);
     $("reloadLogs")?.addEventListener("click", loadLogs);
     $("logOnlyFailures")?.addEventListener("change", loadLogs);

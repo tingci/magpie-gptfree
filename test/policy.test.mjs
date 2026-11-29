@@ -705,4 +705,102 @@ test("saving settings invalidates the codex-pool settings cache", async () => {
   }
 });
 
+// --- browser OAuth sign-in through the GUI service -----------------------
+
+function stubOAuthFlow({ url = "https://auth.openai.com/oauth/authorize?client_id=stub", state = "waiting" } = {}) {
+  const flow = {
+    cancelCalls: 0,
+    submitCalls: [],
+    url,
+    status: () => ({
+      state, url, callbackListening: true,
+      accountLabel: "", slotTag: "", planType: null,
+    }),
+    submitCallback: async (raw) => {
+      flow.submitCalls.push(raw);
+      return { state: "done", accountLabel: "oauth@example.com", slotTag: accountSlotTag("oauth@example.com") };
+    },
+    cancel: () => { flow.cancelCalls++; },
+    wait: async () => ({ state: "done", accountLabel: "oauth@example.com" }),
+  };
+  return flow;
+}
+
+test("GUI OAuth endpoints drive one flow at a time and refuse a stray callback", async () => {
+  const dir = await tempDir("gui-oauth");
+  const flows = [];
+  const harness = await openService({
+    poolRead: async () => [],
+    statsStore: createInMemoryStatsStore(),
+    sessionFile: false,
+    settingsFile: join(dir, "pool-settings.json"),
+    eventsFile: join(dir, "pool-events.jsonl"),
+    startSweep: null,
+    poolWrite: async () => ({}),
+    oauthStart: async () => {
+      const flow = stubOAuthFlow();
+      flows.push(flow);
+      return flow;
+    },
+  });
+  try {
+    // No flow yet: callback is refused rather than silently accepted.
+    await assert.rejects(
+      harness.api("oauth/callback", { callbackUrl: "http://localhost:1455/auth/callback?code=x" }),
+      /没有等待回调/,
+    );
+
+    const started = await harness.api("oauth/start", {});
+    assert.equal(started.active, true);
+    assert.equal(started.state, "waiting");
+    assert.match(started.url, /^https:\/\/auth\.openai\.com/);
+
+    const status = await harness.api("oauth/status");
+    assert.equal(status.active, true);
+
+    // Starting again must cancel the previous flow, not leak a second listener.
+    const second = await harness.api("oauth/start", {});
+    assert.equal(second.active, true);
+    assert.equal(flows[0].cancelCalls, 1, "the first flow was cancelled");
+
+    const done = await harness.api("oauth/callback", { callbackUrl: "http://x/cb?code=abc" });
+    assert.equal(done.state, "done");
+    assert.equal(flows[1].submitCalls.length, 1);
+
+    // After completion there is no active flow again.
+    const after = await harness.api("oauth/status");
+    assert.equal(after.active, false);
+
+    const canceled = await harness.api("oauth/cancel", {});
+    assert.equal(canceled.state, "canceled");
+  } finally {
+    await harness.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("closing the GUI service cancels a live OAuth flow", async () => {
+  const dir = await tempDir("gui-oauth-close");
+  const flow = stubOAuthFlow();
+  const harness = await openService({
+    poolRead: async () => [],
+    statsStore: createInMemoryStatsStore(),
+    sessionFile: false,
+    settingsFile: join(dir, "pool-settings.json"),
+    eventsFile: join(dir, "pool-events.jsonl"),
+    startSweep: null,
+    poolWrite: async () => ({}),
+    oauthStart: async () => flow,
+  });
+  try {
+    await harness.api("oauth/start", {});
+    assert.equal(flow.cancelCalls, 0);
+  } finally {
+    await harness.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+  // Leaving the 1455 callback listener alive would block the next sign-in.
+  assert.equal(flow.cancelCalls, 1, "close() released the callback listener");
+});
+
 // --- helpers -------------------------------------------------------------

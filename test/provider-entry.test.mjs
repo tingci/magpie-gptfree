@@ -47,12 +47,22 @@ test("Providers uses GPT号池 display name and URL-less direct file dialog with
   assert.equal(cfg.provider[POOL_PROVIDER].name, "GPT号池");
   assert.equal(plugin.auth.provider, "gptfree-pool");
   assert.equal(plugin.auth.single, undefined);
-  assert.equal(plugin.auth.methods.length, 1);
-  assert.equal(plugin.auth.methods[0].type, "oauth");
-  assert.equal(plugin.auth.methods[0].keyless, undefined);
-  assert.equal(plugin.auth.methods[0].prompts, undefined);
-  assert.equal(plugin.auth.methods[0].label.includes("GPT号池"), true);
-  assert.equal(typeof plugin.auth.methods[0].authorize, "function");
+  // Two sign-in paths now: browser OAuth (works for accounts whose automated
+  // 2FA is refused upstream) then the TXT batch import. Neither may add an
+  // extra blue select prompt to the provider form.
+  assert.equal(plugin.auth.methods.length, 2);
+  for (const method of plugin.auth.methods) {
+    assert.equal(method.type, "oauth");
+    assert.equal(method.keyless, undefined);
+    assert.equal(method.prompts, undefined);
+    assert.equal(typeof method.authorize, "function");
+  }
+  // The TXT import stays the default, recommended path for bulk filling.
+  const importMethod = plugin.auth.methods.find((m) => m.label.includes("TXT"));
+  assert.ok(importMethod, "the TXT batch import method is still offered");
+  assert.equal(importMethod.label.includes("GPT号池"), true);
+  const oauthMethod = plugin.auth.methods.find((m) => m.label.includes("网页"));
+  assert.ok(oauthMethod, "the browser OAuth method is offered");
 });
 
 test("Windows native picker invokes a system OpenFileDialog titled GPT号池, never a shell or browser", async () => {
