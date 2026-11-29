@@ -342,3 +342,107 @@ test("expired-token reauthentication refuses unverified Platform OAuth tokens", 
     save: async () => { throw Error("must not save rejected token"); },
   }), /不能用于当前 Magpie 模型接口/);
 });
+
+test("a stored refresh token is used instead of taking the password+MFA path", async () => {
+  // This is the whole point of keeping the refresh token: the password path is
+  // what can answer mfa_verify_failed_403, so it must not be the default.
+  const account = {
+    email: "refresh@example.com", password: "p", totp: seed,
+    accessToken: jwt(-100), refreshToken: "rt_stored",
+  };
+  const saved = [];
+  let logins = 0;
+  let refreshCalls = 0;
+  // A real refresh response carries a JWT with the account's own email; the
+  // local claim check (not the Codex-only verifier) accepts it.
+  const freshToken = jwt(3600, "refresh@example.com");
+
+  const renewed = await renewAccount(account, {
+    refresh: async ({ refreshToken }) => {
+      refreshCalls++;
+      assert.equal(refreshToken, "rt_stored");
+      return { access: freshToken, refresh: "rt_rotated" };
+    },
+    authenticate: async () => { logins++; return { tokens: { access: jwt(3600) } }; },
+    save: async (record) => saved.push(record),
+  });
+
+  assert.equal(refreshCalls, 1);
+  assert.equal(logins, 0, "the password login was not used at all");
+  assert.equal(renewed.accessToken, freshToken);
+  assert.equal(renewed.refreshToken, "rt_rotated", "a rotated refresh token is persisted");
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].refreshToken, "rt_rotated");
+});
+
+test("a refreshed token belonging to another account is refused", async () => {
+  const account = {
+    email: "owner@example.com", password: "p", totp: seed,
+    accessToken: jwt(-100), refreshToken: "rt_stored",
+  };
+  let logins = 0;
+  const loginToken = jwt(3600, "owner@example.com");
+  const renewed = await renewAccount(account, {
+    // A swap like this must never be silently adopted.
+    refresh: async () => ({ access: jwt(3600, "someone-else@example.com"), refresh: "rt_x" }),
+    authenticate: async () => { logins++; return { tokens: { access: loginToken } }; },
+    verify: async () => ({ accepted: true }),
+    save: async () => {},
+  });
+  assert.equal(logins, 1, "the mismatched token was rejected and the login ran");
+  assert.equal(renewed.accessToken, loginToken);
+});
+
+test("a rejected refresh token falls back to the password login and keeps its refresh token", async () => {
+  const account = {
+    email: "fallback@example.com", password: "p", totp: seed,
+    accessToken: jwt(-100), refreshToken: "rt_dead",
+  };
+  const saved = [];
+  let logins = 0;
+
+  const renewed = await renewAccount(account, {
+    refresh: async () => { throw new Error("refresh token revoked"); },
+    authenticate: async () => {
+      logins++;
+      return { tokens: { access: "from-login", refresh: "rt_fresh" } };
+    },
+    verify: async () => ({ accepted: true }),
+    save: async (record) => saved.push(record),
+  });
+
+  assert.equal(logins, 1, "the password path runs only after the refresh was refused");
+  assert.equal(renewed.accessToken, "from-login");
+  assert.equal(renewed.refreshToken, "rt_fresh", "the login's refresh token is kept, not dropped");
+  assert.equal(saved[0].refreshToken, "rt_fresh");
+});
+
+test("a refresh that yields an unusable token still falls back to the password login", async () => {
+  const account = {
+    email: "badrefresh@example.com", password: "p", totp: seed,
+    accessToken: jwt(-100), refreshToken: "rt_x",
+  };
+  let logins = 0;
+  const renewed = await renewAccount(account, {
+    refresh: async () => ({ access: "unverifiable", refresh: "rt_x" }),
+    authenticate: async () => { logins++; return { tokens: { access: "good" } }; },
+    verify: async (token) => ({ accepted: token === "good" }),
+    save: async () => {},
+  });
+  assert.equal(logins, 1);
+  assert.equal(renewed.accessToken, "good");
+});
+
+test("an account with no refresh token goes straight to the password login", async () => {
+  const account = { email: "norefresh@example.com", password: "p", totp: seed, accessToken: jwt(-100) };
+  let refreshCalls = 0;
+  let logins = 0;
+  await renewAccount(account, {
+    refresh: async () => { refreshCalls++; return { access: "x", refresh: "" }; },
+    authenticate: async () => { logins++; return { tokens: { access: "from-login" } }; },
+    verify: async () => ({ accepted: true }),
+    save: async () => {},
+  });
+  assert.equal(refreshCalls, 0, "no refresh token means nothing to refresh with");
+  assert.equal(logins, 1);
+});
