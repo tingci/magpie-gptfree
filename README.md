@@ -6,7 +6,7 @@
 
 [![Magpie](https://img.shields.io/badge/Magpie-Plugin-3177d9)](https://github.com/yetone/magpie)
 [![license](https://img.shields.io/badge/license-MIT-16845c)](./package.json)
-[![version](https://img.shields.io/badge/version-0.7.0-a36207)](./package.json)
+[![version](https://img.shields.io/badge/version-0.8.0-a36207)](./package.json)
 
 ---
 
@@ -44,7 +44,7 @@
 打开 Magpie，点顶部 **「插件」** → 切到 **「发现」** → 在最底部的输入框里填入仓库地址：
 
 ```
-https://github.com/yang0/magpie-gptfree
+https://github.com/tingci/magpie-gptfree
 ```
 
 点右边的 **「安装」**，稍等几秒搞定。
@@ -52,10 +52,9 @@ https://github.com/yang0/magpie-gptfree
 ![在 Magpie 插件页填入 GitHub 仓库地址一键安装](docs/images/install-plugin.jpg)
 
 > [!TIP]
-> 简写 `github:yang0/magpie-gptfree` 同样可以被识别，填哪一个都行。
+> 简写 `github:tingci/magpie-gptfree` 同样可以被识别，填哪一个都行。
 
 ### 第 2 步：导入账号
-
 安装后，点顶部 **「GPT号池」** 进入自己的号池页面 → **「批量导入」** 标签页：
 
 1. 点 **「选择 TXT 文件」**（或直接把文件拖进虚线框），文件内容会**自动填进下面的文本框**；
@@ -65,6 +64,11 @@ https://github.com/yang0/magpie-gptfree
 ![在 GPT号池页面选择 TXT 或直接粘贴账号后导入](docs/images/import-accounts.jpg)
 
 全程后台自动登录，**不启动浏览器、不弹网页**。成功的账号会**自动分别同步到 Magpie 的供应商列表**，不用再手动添加。
+
+> [!IMPORTANT]
+> **批量导入失败怎么办？** 有些账号的 2FA 被第三方改动过，自动登录会被上游拒绝，报 `mfa_verify_failed_403`。
+> 这类账号请用页面顶部的 **「网页登录授权」**（OAuth）：在浏览器里自己登录一次，把跳转后的回调地址贴回来即可入池。
+> 它拿到的是 Codex 账号令牌，能调工具、上下文更大，比批量导入的令牌能力更全。
 
 ### 第 3 步：看额度、开用
 
@@ -134,6 +138,18 @@ https://github.com/yang0/magpie-gptfree
 **Q：设了「均匀轮转」，为什么聊天没有均匀轮转？**
 这是设计如此。「均匀轮转」只作用于生图。聊天的账号由「文字对话账号」那一节决定，两者互不影响。
 
+**Q：账号提示「需续期」，怎么修？**
+先点该账号的「检测额度」重试一次。如果日志里出现 `mfa_verify_failed_403`，说明这个号的 2FA 被第三方改动过，自动登录被上游拒绝——**这种情况重试多少次都没用**，请改用 **「网页登录授权」**（OAuth）手动登录一次。若浏览器登录也失败，说明账号本身已失效，需要换号。
+
+**Q：网页登录授权（OAuth）和批量导入有什么区别？**
+
+| | 批量导入 | 网页登录授权 |
+| --- | --- | --- |
+| 操作 | 贴 TXT，全自动 | 浏览器里手动登录一次 |
+| 适合 | 大量新号，一次灌满 | 自动登录失败的号、想要更强令牌 |
+| 拿到的令牌 | Platform 令牌（普通对话） | Codex 令牌（**能调工具、上下文更大**） |
+| 2FA 被改动时 | ❌ 报 403 | ✅ 可用 |
+
 **Q：账号会泄露吗？**
 界面上只显示打码邮箱和槽位编号；密码、2FA、Token 只加密存在本机，不写进配置、不进网页、不进日志。
 
@@ -144,7 +160,7 @@ https://github.com/yang0/magpie-gptfree
 
 ## 「生图策略」和「聊天账号」是两件互相独立的事
 
-0.7.0 起，这两条路彻底分开了，界面也分开放：
+0.7.0 起（0.8.0 增补网页登录授权），这两条路彻底分开了，界面也分开放：
 
 | | 生图（画图） | 聊天（文字对话） |
 | --- | --- | --- |
