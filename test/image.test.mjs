@@ -14,6 +14,7 @@ import {
   buildImageModelCatalog,
   checkWebImageQuota,
   executeWebImageGeneration,
+  queryWebImageHistory,
   isImageModelId,
   parseImageRequest,
   runWebImageWorker,
@@ -694,6 +695,36 @@ test("probeAccountImageQuota & refreshPoolAccount probe quota with 401 reauth an
   assert.equal(verifyCalls, 0);
   assert.equal(quotaOnlyRes.quotaOk, true);
   assert.equal(quotaOnlyRes.imageQuota, 11);
+});
+
+test("queryWebImageHistory forwards list_history action and clamps limit", async () => {
+  const direct = await queryWebImageHistory({ accessToken: "" });
+  assert.equal(direct.ok, false);
+  assert.equal(direct.http_status, 401);
+
+  const calls = [];
+  const result = await queryWebImageHistory({
+    accessToken: "tok",
+    proxy: "http://127.0.0.1:7890",
+    limit: 999,
+    includeImages: false,
+    runWorker: async (payload) => { calls.push(payload); return { ok: true, conversations: [], total: 0, image_count: 0 }; },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, "list_history");
+  assert.equal(calls[0].access_token, "tok");
+  assert.equal(calls[0].proxy, "http://127.0.0.1:7890");
+  assert.equal(calls[0].limit, 20); // 999 clamped to default 20
+  assert.equal(calls[0].include_images, false);
+
+  await queryWebImageHistory({
+    accessToken: "tok",
+    limit: 30,
+    runWorker: async (payload) => { calls.push(payload); return { ok: true }; },
+  });
+  assert.equal(calls[1].limit, 30);
+  assert.equal(calls[1].include_images, true);
 });
 
 test("poolFetch image generation updates stats, avoids double-fail on 401 reauth, and deprioritizes rate-limited slots", async () => {

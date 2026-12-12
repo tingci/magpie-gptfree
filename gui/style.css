@@ -247,3 +247,20 @@ footer { text-align: center; margin-top: 18px; color: var(--muted); font-size: 1
 .oauth-waiting { display: block }
 .oauth-result { margin-top: 12px; padding: 10px 12px; border-radius: 9px; background: var(--accent-weak); font-size: 12.5px }
 .oauth-result.failed { background: transparent; border: 1px solid var(--bad); color: var(--bad) }
+
+/* --- history records ---------------------------------------------------- */
+.history-toolbar { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin: 14px 0 8px }
+.history-toolbar .proxy-label { min-width: 180px; flex: 1 1 200px }
+.history-select { width: 100% }
+.history-toolbar > .btn { flex: 0 0 auto }
+.history-results { display: grid; gap: 12px; margin-top: 12px }
+.history-card { border: 1px solid var(--line); border-radius: 11px; background: var(--card); padding: 12px 15px }
+.history-card-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 8px }
+.history-card-head strong { font-size: 13px }
+.history-row { border-top: 1px dashed var(--line); padding: 9px 0 3px }
+.history-row:first-of-type { border-top: 0 }
+.history-row-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.history-row-meta strong { font-size: 12.5px }
+.history-prompt { color: var(--muted); font-size: 11.5px; margin: 4px 0 5px; line-height: 1.5; word-break: break-word }
+.history-img-link { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; color: var(--accent); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 0 }
+.history-img-link:hover { text-decoration: underline }

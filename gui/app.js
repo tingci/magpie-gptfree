@@ -751,9 +751,11 @@
     hidden("importPanel", next !== "import");
     hidden("poolPanel", next !== "pool");
     hidden("statsPanel", next !== "stats");
+    hidden("historyPanel", next !== "history");
     hidden("policyPanel", next !== "policy");
     if (next === "pool") loadPool();
     if (next === "stats") loadStats();
+    if (next === "history") loadHistoryAccounts();
     if (next === "policy") { loadPolicy(); loadLogs(); }
   }
 
@@ -1033,6 +1035,115 @@
     }
   }
 
+  // --- history query (read-only, Bearer token backend-api) ----------------
+  let historyBusy = false;
+
+  function renderHistoryResults(data) {
+    const host = $("historyResults");
+    host.replaceChildren();
+    const accounts = Array.isArray(data?.accounts) ? data.accounts : [];
+    if (!accounts.length) {
+      host.append(el("div", "empty", "没有可显示的查询记录。"));
+      return;
+    }
+    for (const acct of accounts) {
+      const card = el("div", "history-card");
+      const head = el("div", "history-card-head");
+      head.append(el("strong", "", acct.email || "账号"));
+      if (acct.ok) {
+        head.append(el("span", "pill good", `会话 ${acct.total ?? 0} · 图片 ${acct.image_count ?? 0}`));
+      } else {
+        head.append(el("span", "pill bad", "查询失败"));
+      }
+      card.append(head);
+
+      if (!acct.ok) {
+        card.append(el("p", "muted tiny", acct.error || "未知原因（" + (acct.error_code || "-") + "）"));
+        host.append(card);
+        continue;
+      }
+      const convs = Array.isArray(acct.conversations) ? acct.conversations : [];
+      if (!convs.length) {
+        card.append(el("p", "muted tiny", "该账号暂无会话记录。"));
+        host.append(card);
+        continue;
+      }
+      for (const c of convs) {
+        const row = el("div", "history-row");
+        const meta = el("div", "history-row-meta");
+        const title = c.title || "(无标题)";
+        meta.append(el("strong", "", title));
+        if (Number(c.image_count) > 0) meta.append(el("span", "pill plan", "图 " + c.image_count));
+        if (c.update_time) meta.append(el("span", "muted tiny", formatTime(c.update_time)));
+        row.append(meta);
+        if (c.prompt) row.append(el("p", "history-prompt", String(c.prompt)));
+        if (Array.isArray(c.image_urls) && c.image_urls.length) {
+          for (const url of c.image_urls) {
+            const link = el("a", "history-img-link", url);
+            link.href = url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            row.append(link);
+          }
+        }
+        card.append(row);
+      }
+      host.append(card);
+    }
+  }
+
+  function historyPayload(id) {
+    return {
+      ...(id ? { id } : { all: true }),
+      limit: Math.max(1, Math.min(100, Number($("historyLimit").value) || 20)),
+      includeImages: $("historyIncludeImages").checked,
+      proxy: $("historyProxy").value.trim(),
+    };
+  }
+
+  async function runHistoryQuery(id, label) {
+    if (historyBusy) return;
+    historyBusy = true;
+    $("historyQuery").disabled = true;
+    $("historyQueryAll").disabled = true;
+    $("historyHint").textContent = "正在查询 " + label + "，历史记录不涉及额度消耗，可能需要几十秒…";
+    try {
+      const data = await api("history", historyPayload(id));
+      renderHistoryResults(data);
+      const okCount = (data.accounts || []).filter((a) => a.ok).length;
+      $("historyHint").textContent = `已查询 ${label}：成功 ${okCount} / ${(data.accounts || []).length} 个账号。`;
+    } catch (err) {
+      $("historyHint").textContent = "查询失败：" + err.message;
+      notice(err.message, true);
+    } finally {
+      historyBusy = false;
+      $("historyQuery").disabled = false;
+      $("historyQueryAll").disabled = false;
+    }
+  }
+
+  async function loadHistoryAccounts() {
+    try {
+      const data = await api("accounts");
+      const select = $("historyAccount");
+      const prev = select.value;
+      select.replaceChildren();
+      const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+      if (!accounts.length) {
+        select.append(el("option", "", "号池暂无账号"));
+        return;
+      }
+      for (const a of accounts) {
+        const opt = el("option", "", a.slotLabel || a.email || "账号");
+        opt.value = a.id;
+        select.append(opt);
+      }
+      if (prev && [...select.options].some((o) => o.value === prev)) select.value = prev;
+    } catch (err) {
+      $("historyHint").textContent = "无法读取账号列表：" + err.message;
+    }
+  }
+
   // --- browser OAuth sign-in ---------------------------------------------
   // The page never sees a token: it only carries the authorization URL out and
   // the callback URL back, and polls whether the flow finished.
@@ -1150,16 +1261,24 @@
       const val = $("proxyInput").value;
       $("poolProxyInput").value = val;
       if ($("statsProxyInput")) $("statsProxyInput").value = val;
+      if ($("historyProxy")) $("historyProxy").value = val;
     });
     $("poolProxyInput").addEventListener("input", () => {
       const val = $("poolProxyInput").value;
       $("proxyInput").value = val;
       if ($("statsProxyInput")) $("statsProxyInput").value = val;
+      if ($("historyProxy")) $("historyProxy").value = val;
     });
     $("statsProxyInput")?.addEventListener("input", () => {
       const val = $("statsProxyInput").value;
       $("proxyInput").value = val;
       $("poolProxyInput").value = val;
+      if ($("historyProxy")) $("historyProxy").value = val;
+    });
+    $("historyProxy")?.addEventListener("input", () => {
+      $("proxyInput").value = $("historyProxy").value;
+      $("poolProxyInput").value = $("historyProxy").value;
+      if ($("statsProxyInput")) $("statsProxyInput").value = $("historyProxy").value;
     });
     $("selectFile").addEventListener("click", (event) => {
       event.stopPropagation(); $("fileInput").click();
@@ -1201,6 +1320,17 @@
     $("syncProviders")?.addEventListener("click", syncProvidersNow);
     $("refreshStatsQuota")?.addEventListener("click", () => refreshAccounts({ all: true, quotaOnly: true }));
     $("reloadStats")?.addEventListener("click", loadStats);
+    $("historyQuery")?.addEventListener("click", () => {
+      const id = $("historyAccount").value;
+      if (!id) { notice("请先选择一个账号", true); return; }
+      const label = $("historyAccount").selectedOptions[0]?.textContent || "账号";
+      runHistoryQuery(id, label);
+    });
+    $("historyQueryAll")?.addEventListener("click", () => runHistoryQuery(null, "全部账号"));
+    $("historyClear")?.addEventListener("click", () => {
+      $("historyResults").replaceChildren();
+      $("historyHint").textContent = "";
+    });
     $("savePolicy")?.addEventListener("click", savePolicy);
     $("saveTextPolicy")?.addEventListener("click", saveTextPolicy);
     $("oauthStart")?.addEventListener("click", oauthStart);

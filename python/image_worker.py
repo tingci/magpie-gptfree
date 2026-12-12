@@ -1518,6 +1518,139 @@ class OpenAIWebImageClient:
         except Exception:
             return []
 
+    @staticmethod
+    def _extract_conversation_images(detail: Dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
+        """Extract user prompts and image asset ids from a conversation detail.
+
+        Returns (prompts, file_ids, sediment_ids). Image nodes are identified by
+        an ``image_asset_pointer`` content part; the tool role / image_gen
+        metadata is used only as a hint, not a requirement, so history written
+        by older clients is still recognised.
+        """
+        prompts: list[str] = []
+        file_ids: list[str] = []
+        sediment_ids: list[str] = []
+        mapping = detail.get("mapping") if isinstance(detail, dict) else None
+        if not isinstance(mapping, dict):
+            return prompts, file_ids, sediment_ids
+
+        for node in mapping.values():
+            if not isinstance(node, dict):
+                continue
+            message = node.get("message")
+            if not isinstance(message, dict):
+                continue
+            author = message.get("author") or {}
+            role = str(author.get("role") or "") if isinstance(author, dict) else ""
+            content = message.get("content")
+            if not isinstance(content, dict):
+                continue
+            parts = content.get("parts")
+            if not isinstance(parts, list):
+                continue
+
+            for part in parts:
+                if isinstance(part, str):
+                    if role == "user" and part.strip():
+                        prompts.append(part.strip())
+                    continue
+                if not isinstance(part, dict):
+                    continue
+                ctype = str(part.get("content_type") or "")
+                pointer = str(part.get("asset_pointer") or "")
+                if ctype == "image_asset_pointer" and pointer:
+                    if pointer.startswith("sediment://"):
+                        sediment_ids.append(pointer.split("://", 1)[1])
+                    elif pointer.startswith("file-service://"):
+                        file_ids.append(pointer.split("://", 1)[1])
+                    else:
+                        file_ids.append(pointer)
+                elif role == "user" and ctype == "text":
+                    text_val = part.get("text")
+                    if isinstance(text_val, str) and text_val.strip():
+                        prompts.append(text_val.strip())
+
+        # Dedupe while preserving order.
+        prompts = list(dict.fromkeys(p for p in prompts if p))
+        file_ids = list(dict.fromkeys(f for f in file_ids if f))
+        sediment_ids = list(dict.fromkeys(s for s in sediment_ids if s))
+        return prompts, file_ids, sediment_ids
+
+    def list_history(
+        self,
+        *,
+        limit: int = 20,
+        include_images: bool = True,
+        timeout_secs: float = 15.0,
+    ) -> Dict[str, Any]:
+        """List the account's recent conversations and annotate image records.
+
+        Uses only Bearer-token backend-api calls (no browser cookies), so it can
+        be driven with any access token already stored in the pool.
+        """
+        try:
+            limit = max(1, min(100, int(limit or 20)))
+        except (TypeError, ValueError):
+            limit = 20
+        path = (
+            f"/backend-api/conversations?offset=0&limit={limit}"
+            "&order=updated&conversation_filter=all"
+        )
+        resp = self.session.get(
+            self.base_url + path,
+            headers=self._headers(path, {"Accept": "application/json"}),
+            timeout=timeout_secs,
+        )
+        self._ensure_ok(resp, "conversations")
+        try:
+            data = resp.json()
+        except Exception as exc:
+            raise ImageWorkerError(
+                "Invalid conversations response",
+                http_status=502,
+                error_code="upstream_error",
+            ) from exc
+        if not isinstance(data, dict):
+            data = {}
+        items = data.get("items") or data.get("conversations") or []
+
+        conversations: list[Dict[str, Any]] = []
+        total_images = 0
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            conv_id = str(item.get("id") or item.get("conversation_id") or "").strip()
+            if not conv_id:
+                continue
+            entry: Dict[str, Any] = {
+                "id": conv_id,
+                "title": str(item.get("title") or "").strip(),
+                "update_time": item.get("update_time") or item.get("updated_at"),
+            }
+            if include_images:
+                try:
+                    detail = self._get_conversation(conv_id)
+                    prompts, file_ids, sediment_ids = self._extract_conversation_images(detail)
+                    entry["prompt"] = prompts[0] if prompts else ""
+                    entry["image_count"] = len(file_ids) + len(sediment_ids)
+                    if entry["image_count"]:
+                        urls = self._resolve_image_urls(conv_id, file_ids, sediment_ids)
+                        entry["image_urls"] = urls
+                        total_images += len(urls)
+                except Exception:
+                    # A single unreadable conversation must not fail the whole
+                    # listing; keep its metadata without image details.
+                    entry.setdefault("image_count", 0)
+                    entry.setdefault("image_urls", [])
+            conversations.append(entry)
+
+        return {
+            "ok": True,
+            "conversations": conversations,
+            "total": len(conversations),
+            "image_count": total_images,
+        }
+
     def find_conversation_by_prompt(self, prompt: str, started_at: float, timeout_secs: float = 10.0) -> str:
         items = self._list_recent_conversations(limit=10, timeout_secs=timeout_secs)
         if not items:
@@ -2077,7 +2210,7 @@ def _decode_stdin_images(entries: Any, *, field_name: str = "images") -> list[tu
 
 def handle_payload(data: Any, *, session: Any = None) -> Dict[str, Any]:
     action = data.get("action") if isinstance(data, dict) else None
-    if not isinstance(data, dict) or action not in ("generate_image", "check_image_quota"):
+    if not isinstance(data, dict) or action not in ("generate_image", "check_image_quota", "list_history"):
         return {"ok": False, "http_status": 400, "error_code": "invalid_request", "error": "Invalid worker action"}
 
     access_token = str(data.get("access_token") or "").strip()
@@ -2097,6 +2230,17 @@ def handle_payload(data: Any, *, session: Any = None) -> Dict[str, Any]:
                 session=session,
             ) as client:
                 return client.check_image_quota(timezone_offset_min=tz_offset)
+
+        if action == "list_history":
+            with OpenAIWebImageClient(
+                access_token,
+                proxy=str(data.get("proxy") or "").strip(),
+                session=session,
+            ) as client:
+                return client.list_history(
+                    limit=int(data.get("limit") or 20),
+                    include_images=bool(data.get("include_images", True)),
+                )
 
         clean_prompt = str(data.get("prompt") or "").strip()
         if not clean_prompt:

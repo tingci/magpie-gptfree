@@ -78,6 +78,10 @@ test("GUI serves a real page with editable TXT-to-textarea flow and no secrets o
     assert(app.includes('$("pasteAccounts").value = text'));
     assert(!app.includes('$("pasteAccounts").value = ""') || app.includes("clearPaste"));
     assert(app.includes("accounts/refresh"));
+    assert(h.html.includes("historyPanel"));
+    assert(h.html.includes('data-tab="history"'));
+    assert(app.includes('api("history"'));
+    assert(app.includes("historyQueryAll"));
     assert(app.includes("syncProviders"));
     assert(app.includes('api("draft")'));
     assert(app.includes('api("sync"'));
@@ -528,6 +532,59 @@ test("GUI keeps a page usable across a plugin-host restart (persisted capability
   } finally {
     await second.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("history route returns sanitised records with opaque ids and never leaks tokens or raw emails", async () => {
+  const RAW_EMAIL = "victim@example.com";
+  const SECRET_TOKEN = "eyJ.top.secret-token-value";
+  const calls = [];
+  const h = await harness({
+    poolRead: async () => [{
+      email: RAW_EMAIL, password: "pw", totp: seed,
+      accessToken: SECRET_TOKEN, refreshToken: "rt_secret",
+    }],
+    queryHistory: async (opts) => {
+      calls.push(opts);
+      return {
+        ok: true, total: 1, image_count: 1,
+        conversations: [{
+          id: "conv-1", title: "生成猫图片", update_time: "2026-11-01T00:00:00Z",
+          prompt: "a cat", image_count: 1,
+          image_urls: ["https://files.oaiusercontent.com/x.png", "javascript:alert(1)"],
+        }],
+      };
+    },
+  });
+  try {
+    // Fetch an opaque id from the accounts snapshot, same one the GUI uses.
+    const snapshot = await h.api("accounts");
+    const id = snapshot.json.accounts[0].id;
+    assert(id && !id.includes("@"), "account id is opaque");
+
+    const { status, json } = await h.api("history", { id, limit: 5, includeImages: true, proxy: "" });
+    assert.equal(status, 200);
+    assert.equal(json.accounts.length, 1);
+    const acct = json.accounts[0];
+    assert.equal(acct.ok, true);
+    assert.equal(acct.id, id);
+    assert.notEqual(acct.email, RAW_EMAIL, "raw email must not be returned");
+    assert(acct.email.includes("*"), "email is masked");
+    assert.equal(acct.conversations[0].title, "生成猫图片");
+    // Non-https image URL must be stripped; token never echoed.
+    assert.deepEqual(acct.conversations[0].image_urls, ["https://files.oaiusercontent.com/x.png"]);
+    const body = JSON.stringify(json);
+    assert(!body.includes(SECRET_TOKEN), "token never in response");
+    assert(!body.includes(RAW_EMAIL), "raw email never in response");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].accessToken, SECRET_TOKEN, "token passed to worker in-memory");
+    assert.equal(calls[0].limit, 5);
+
+    // Unknown id is refused; missing token is reported safely.
+    const missing = await h.api("history", { id: "f".repeat(32) });
+    assert.equal(missing.status, 404);
+  } finally {
+    await h.close();
   }
 });
 

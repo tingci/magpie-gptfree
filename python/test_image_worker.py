@@ -560,6 +560,61 @@ class ImageWorkerUnitTests(unittest.TestCase):
         self.assertEqual(res_429["http_status"], 429)
         self.assertEqual(res_429["retry_after"], 95)
 
+    def test_list_history_parses_conversations_and_images(self):
+        conv_detail = {
+            "mapping": {
+                "n1": {"message": {"author": {"role": "user"}, "content": {"content_type": "text", "parts": ["draw a red fox"]}}},
+                "n2": {"message": {"author": {"role": "tool"}, "metadata": {"async_task_type": "image_gen"},
+                       "content": {"parts": [{"content_type": "image_asset_pointer", "asset_pointer": "file-service://file_abc"}]}}},
+                "n3": {"message": {"author": {"role": "tool"},
+                       "content": {"parts": [{"content_type": "image_asset_pointer", "asset_pointer": "sediment://sed_xyz"}]}}},
+            }
+        }
+
+        def history_handler(method, url, kwargs):
+            if method == "GET" and "/backend-api/conversations?" in url:
+                return FakeResponse(json_data={"items": [
+                    {"id": "conv-1", "title": "Red fox", "update_time": 1700000000.0},
+                    {"id": "conv-2", "title": "Plain chat", "update_time": 1690000000.0},
+                ]})
+            if method == "GET" and url.endswith("/backend-api/conversation/conv-1"):
+                return FakeResponse(json_data=conv_detail)
+            if method == "GET" and url.endswith("/backend-api/conversation/conv-2"):
+                return FakeResponse(json_data={"mapping": {}})
+            if method == "GET" and "/backend-api/files/file_abc/download" in url:
+                return FakeResponse(json_data={"download_url": "https://files.oaiusercontent.com/fox.png"})
+            if method == "GET" and "/attachment/sed_xyz/download" in url:
+                return FakeResponse(json_data={"download_url": "https://files.oaiusercontent.com/fox2.png"})
+            raise AssertionError(f"Unexpected call: {method} {url}")
+
+        res = image_worker.handle_payload(
+            {"action": "list_history", "access_token": "tok-h", "limit": 10, "include_images": True},
+            session=FakeSession(history_handler),
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["total"], 2)
+        self.assertEqual(res["image_count"], 2)
+        first = res["conversations"][0]
+        self.assertEqual(first["id"], "conv-1")
+        self.assertEqual(first["prompt"], "draw a red fox")
+        self.assertEqual(first["image_count"], 2)
+        self.assertEqual(len(first["image_urls"]), 2)
+        self.assertEqual(res["conversations"][1]["image_count"], 0)
+
+        # include_images=False should not fetch details or image urls.
+        def meta_only(method, url, kwargs):
+            if method == "GET" and "/backend-api/conversations?" in url:
+                return FakeResponse(json_data={"items": [{"id": "conv-1", "title": "Red fox"}]})
+            raise AssertionError(f"Unexpected detail call: {method} {url}")
+
+        res2 = image_worker.handle_payload(
+            {"action": "list_history", "access_token": "tok-h", "include_images": False},
+            session=FakeSession(meta_only),
+        )
+        self.assertTrue(res2["ok"])
+        self.assertEqual(res2["total"], 1)
+        self.assertNotIn("image_urls", res2["conversations"][0])
+
 
     def test_prepare_stage_sends_the_composer_state_the_capture_expects(self):
         """The prepare call must say "sent", not "success".

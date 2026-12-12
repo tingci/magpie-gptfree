@@ -28,6 +28,7 @@
         <button type="button" role="tab" class="tab active" aria-selected="true" data-tab="import">批量导入</button>
         <button type="button" role="tab" class="tab" aria-selected="false" data-tab="pool">我的账号池 <span id="poolCount" class="count">—</span></button>
         <button type="button" role="tab" class="tab" aria-selected="false" data-tab="stats">额度统计</button>
+        <button type="button" role="tab" class="tab" aria-selected="false" data-tab="history">历史生图记录</button>
         <button type="button" role="tab" class="tab" aria-selected="false" data-tab="policy">生图策略与聊天账号</button>
       </div>
       <section id="importPanel" class="panel" role="tabpanel">
@@ -223,6 +224,37 @@
             <tbody id="statsRows"></tbody>
           </table>
         </div>
+      </section>
+      <section id="historyPanel" class="panel hidden" role="tabpanel">
+        <div class="section-head">
+          <h2>历史生图记录</h2>
+          <div class="pool-actions">
+            <button id="historyQueryAll" type="button" class="btn primary small">查询全部账号</button>
+            <button id="historyClear" type="button" class="btn secondary small">清空结果</button>
+          </div>
+        </div>
+        <p class="muted tiny">
+          通过号池 Token 直连 ChatGPT Web 的 <code>backend-api</code> 读取该账号的最近会话与生图记录，<strong>不消耗生图额度、无需浏览器登录</strong>。
+          可用来核对某个账号近期是否产生了不属于你的生图（排查账号是否被共用）。图片链接为带签名的临时地址，过期请重新查询。
+        </p>
+        <div class="history-toolbar">
+          <label class="proxy-label" for="historyAccount">
+            <span>查询账号</span>
+            <select id="historyAccount" class="history-select" aria-label="要查询的账号，仅显示脱敏邮箱"><option value="">加载中…</option></select>
+          </label>
+          <label class="proxy-label" for="historyLimit">
+            <span>会话条数（1-100）</span>
+            <input id="historyLimit" type="number" min="1" max="100" step="1" inputmode="numeric" value="20">
+          </label>
+          <label class="proxy-label" for="historyProxy">
+            <span>代理（可选）</span>
+            <input id="historyProxy" type="url" spellcheck="false" autocomplete="off" placeholder="如 http://127.0.0.1:7890">
+          </label>
+          <label class="inline-check"><input type="checkbox" id="historyIncludeImages" checked> <span>解析图片链接</span></label>
+          <button id="historyQuery" type="button" class="btn secondary">查询该账号</button>
+        </div>
+        <p id="historyHint" class="muted tiny"></p>
+        <div id="historyResults" class="history-results" aria-live="polite"></div>
       </section>
       <section id="policyPanel" class="panel hidden" role="tabpanel">
         <div class="section-head">
