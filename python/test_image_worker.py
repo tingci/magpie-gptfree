@@ -615,6 +615,43 @@ class ImageWorkerUnitTests(unittest.TestCase):
         self.assertEqual(res2["total"], 1)
         self.assertNotIn("image_urls", res2["conversations"][0])
 
+    def test_download_image_action_returns_base64_and_rejects_foreign_hosts(self):
+        png = _make_rgba_png(2, 2, [(255, 0, 0, 255)] * 4)
+        seen = {}
+
+        def handler(method, url, kwargs):
+            seen["url"] = url
+            seen["headers"] = kwargs.get("headers") or {}
+            return FakeResponse(content=png)
+
+        res = image_worker.handle_payload(
+            {
+                "action": "download_image", "access_token": "tok-img",
+                "url": "https://chatgpt.com/backend-api/estuary/content?id=abc",
+            },
+            session=FakeSession(handler),
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["mime_type"], "image/png")
+        self.assertEqual(base64.b64decode(res["b64_json"]), png)
+        self.assertEqual(res["size"], len(png))
+        # Bearer must be attached for first-party hosts.
+        self.assertIn("Bearer tok-img", str(seen["headers"].get("Authorization", "")))
+
+        # A non-chatgpt.com URL must be refused before any request (no token leak).
+        def forbidden(method, url, kwargs):
+            raise AssertionError("foreign host must not be requested")
+
+        bad = image_worker.handle_payload(
+            {
+                "action": "download_image", "access_token": "tok-img",
+                "url": "https://evil.example.com/steal?id=abc",
+            },
+            session=FakeSession(forbidden),
+        )
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["error_code"], "invalid_url")
+
 
     def test_prepare_stage_sends_the_composer_state_the_capture_expects(self):
         """The prepare call must say "sent", not "success".

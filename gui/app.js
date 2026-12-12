@@ -1078,18 +1078,60 @@
         row.append(meta);
         if (c.prompt) row.append(el("p", "history-prompt", String(c.prompt)));
         if (Array.isArray(c.image_urls) && c.image_urls.length) {
+          const gallery = el("div", "history-gallery");
           for (const url of c.image_urls) {
-            const link = el("a", "history-img-link", url);
-            link.href = url;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            row.append(link);
+            gallery.append(makeHistoryImage(acct.id, url));
           }
+          row.append(gallery);
         }
         card.append(row);
       }
       host.append(card);
     }
+  }
+
+  // Build one lazily-loaded history image with a working download button.
+  // The <img> never hits ChatGPT directly: we fetch base64 bytes through our
+  // own session-authenticated endpoint so the account token stays local.
+  function makeHistoryImage(accountId, url) {
+    const wrap = el("div", "history-image");
+    const img = el("img", "history-thumb");
+    img.alt = "历史生图";
+    img.loading = "lazy";
+    const status = el("span", "history-image-status muted tiny", "加载中…");
+    const download = el("a", "btn secondary small history-download", "下载");
+    download.style.display = "none";
+    download.setAttribute("download", "history-image.png");
+    download.setAttribute("aria-label", "下载这张历史图片");
+    wrap.append(img, status, download);
+
+    let dataUrl = "";
+    download.addEventListener("click", (ev) => {
+      if (!dataUrl) { ev.preventDefault(); notice("图片尚未加载完成", true); }
+    });
+
+    // Fetch through the plugin service with the page capability; do not expose
+    // the raw image URL to the browser as a navigable link.
+    (async () => {
+      try {
+        const res = await api("history/image", {
+          id: accountId,
+          url,
+          proxy: $("historyProxy").value.trim(),
+        });
+        if (!res?.ok) throw new Error(res?.error || "图片读取失败");
+        const mime = /^image\//.test(res.mime_type || "") ? res.mime_type : "image/png";
+        dataUrl = `data:${mime};base64,${res.b64_json}`;
+        img.src = dataUrl;
+        status.textContent = res.size ? `已加载 · ${(res.size / 1024).toFixed(0)} KB` : "已加载";
+        download.href = dataUrl;
+        download.style.display = "";
+      } catch (err) {
+        status.textContent = "图片读取失败：" + err.message;
+        status.classList.add("failed");
+      }
+    })();
+    return wrap;
   }
 
   function historyPayload(id) {

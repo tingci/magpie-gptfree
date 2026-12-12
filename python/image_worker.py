@@ -1981,6 +1981,37 @@ class OpenAIWebImageClient:
                 images.append(content)
         return images
 
+    def download_history_image(self, url: str) -> Dict[str, Any]:
+        """Download one history image (an internal chatgpt.com estuary URL) and
+        return it as base64 so the local GUI can display it without leaking the
+        account token to the browser. Strictly limited to chatgpt.com hosts: the
+        Bearer token is only ever attached to first-party requests.
+        """
+        safe_url = _validate_https_url(url, "image_url")
+        host = (urlparse(safe_url).hostname or "").lower()
+        if not (host == "chatgpt.com" or host.endswith(".chatgpt.com")):
+            raise ImageWorkerError(
+                "Only chatgpt.com image URLs can be downloaded",
+                http_status=400,
+                error_code="invalid_url",
+            )
+        images = self._download_image_bytes([safe_url])
+        if not images:
+            raise ImageWorkerError(
+                "Image download returned no content",
+                http_status=404,
+                error_code="image_not_found",
+            )
+        raw = images[0]
+        if len(raw) > 32 * 1024 * 1024:
+            raise ImageWorkerError("Image too large to proxy", http_status=413, error_code="image_too_large")
+        return {
+            "ok": True,
+            "b64_json": base64.b64encode(raw).decode("ascii"),
+            "mime_type": sniff_image_mime(raw),
+            "size": len(raw),
+        }
+
     def delete_conversation(self, conversation_id: str) -> None:
         if not conversation_id:
             return
@@ -2210,7 +2241,7 @@ def _decode_stdin_images(entries: Any, *, field_name: str = "images") -> list[tu
 
 def handle_payload(data: Any, *, session: Any = None) -> Dict[str, Any]:
     action = data.get("action") if isinstance(data, dict) else None
-    if not isinstance(data, dict) or action not in ("generate_image", "check_image_quota", "list_history"):
+    if not isinstance(data, dict) or action not in ("generate_image", "check_image_quota", "list_history", "download_image"):
         return {"ok": False, "http_status": 400, "error_code": "invalid_request", "error": "Invalid worker action"}
 
     access_token = str(data.get("access_token") or "").strip()
@@ -2241,6 +2272,17 @@ def handle_payload(data: Any, *, session: Any = None) -> Dict[str, Any]:
                     limit=int(data.get("limit") or 20),
                     include_images=bool(data.get("include_images", True)),
                 )
+
+        if action == "download_image":
+            image_url = str(data.get("url") or "").strip()
+            if not image_url:
+                raise ImageWorkerError("Missing image url", http_status=400, error_code="invalid_request")
+            with OpenAIWebImageClient(
+                access_token,
+                proxy=str(data.get("proxy") or "").strip(),
+                session=session,
+            ) as client:
+                return client.download_history_image(image_url)
 
         clean_prompt = str(data.get("prompt") or "").strip()
         if not clean_prompt:

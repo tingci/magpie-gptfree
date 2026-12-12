@@ -81,6 +81,8 @@ test("GUI serves a real page with editable TXT-to-textarea flow and no secrets o
     assert(h.html.includes("historyPanel"));
     assert(h.html.includes('data-tab="history"'));
     assert(app.includes('api("history"'));
+    assert(app.includes('api("history/image"'));
+    assert(app.includes("makeHistoryImage"));
     assert(app.includes("historyQueryAll"));
     assert(app.includes("syncProviders"));
     assert(app.includes('api("draft")'));
@@ -583,6 +585,47 @@ test("history route returns sanitised records with opaque ids and never leaks to
     // Unknown id is refused; missing token is reported safely.
     const missing = await h.api("history", { id: "f".repeat(32) });
     assert.equal(missing.status, 404);
+  } finally {
+    await h.close();
+  }
+});
+
+test("history/image route proxies image bytes and never leaks the token", async () => {
+  const RAW_EMAIL = "pic@example.com";
+  const SECRET_TOKEN = "eyJ.top.secret-pic-token";
+  const IMAGE_URL = "https://chatgpt.com/backend-api/estuary/content?id=abc";
+  const calls = [];
+  const h = await harness({
+    poolRead: async () => [{
+      email: RAW_EMAIL, password: "pw", totp: seed,
+      accessToken: SECRET_TOKEN, refreshToken: "rt",
+    }],
+    fetchHistoryImage: async (opts) => {
+      calls.push(opts);
+      return { ok: true, b64_json: "iVBORw0KGgo=", mime_type: "image/png", size: 9 };
+    },
+  });
+  try {
+    const snapshot = await h.api("accounts");
+    const id = snapshot.json.accounts[0].id;
+
+    const { status, json } = await h.api("history/image", { id, url: IMAGE_URL, proxy: "" });
+    assert.equal(status, 200);
+    assert.equal(json.ok, true);
+    assert.equal(json.b64_json, "iVBORw0KGgo=");
+    assert.equal(json.mime_type, "image/png");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].accessToken, SECRET_TOKEN, "token used server-side only");
+    assert.equal(calls[0].url, IMAGE_URL);
+    const body = JSON.stringify(json);
+    assert(!body.includes(SECRET_TOKEN), "token not in response");
+    assert(!body.includes(RAW_EMAIL), "raw email not in response");
+
+    // Non-https URLs are refused; unknown account is refused.
+    const badUrl = await h.api("history/image", { id, url: "http://evil.example.com/x" });
+    assert.equal(badUrl.status, 400);
+    const unknown = await h.api("history/image", { id: "f".repeat(32), url: IMAGE_URL });
+    assert.equal(unknown.status, 404);
   } finally {
     await h.close();
   }

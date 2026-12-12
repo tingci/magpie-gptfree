@@ -6,7 +6,7 @@
 
 [![Magpie](https://img.shields.io/badge/Magpie-Plugin-3177d9)](https://github.com/yetone/magpie)
 [![license](https://img.shields.io/badge/license-MIT-16845c)](./package.json)
-[![version](https://img.shields.io/badge/version-0.9.2-a36207)](./package.json)
+[![version](https://img.shields.io/badge/version-0.9.3-a36207)](./package.json)
 
 ---
 
@@ -20,7 +20,7 @@
 - **生图真能用**：不只聊天，文生图、改图都能跑，普号的图片额度一样用得上。图片模型覆盖 **GPT Image 2** 与 **GPT Image 2.6 全系列**（`gpt-image-2` / `gpt-image-2.6` / `gpt-image-2.6-flare` / `gpt-image-2.6-sunburst`），2.6 系列还支持生成 GIF 动图。
 - **额度看得见**：「我的账号池」每个号旁边直接显示**真实剩余生图额度**；「额度统计」页给你 当前账号 / 可用 / 限流 / 剩余额度 / 成功 / 失败 六个数字。
 - **调度看得见**：「运行日志」按 `生图` / `文字·钉` / `文字` / `巡检` 分类，每次用了哪个号、为什么换号，一眼能查。
-- **历史生图查得见**：「历史生图记录」页用号池 Token 直连 `chatgpt.com/backend-api` 读取某账号最近会话、提示词和生图图片链接（**不消耗额度、不用浏览器登录**）。怀疑普号被别人共用时，用它核对近期是否出现了不属于你的生图。也可用命令行 `node bin/history.mjs --all`。
+- **历史生图查得见**：「历史生图记录」页用号池 Token 直连 `chatgpt.com/backend-api` 读取某账号最近会话、提示词和生图（**不消耗额度、不用浏览器登录**）。图片经本地服务用账号凭证代理后直接显示、可一键下载，Token 不会暴露给浏览器。怀疑普号被别人共用时，用它核对近期是否出现了不属于你的生图。也可用命令行 `node bin/history.mjs --all`。
 - **数据不出本机**：凭证加密保存在你自己的电脑上，界面只显示打码邮箱。
 
 > [!IMPORTANT]
@@ -155,7 +155,7 @@ https://github.com/tingci/magpie-gptfree
 界面上只显示打码邮箱和槽位编号；密码、2FA、Token 只加密存在本机，不写进配置、不进网页、不进日志。
 
 **Q：怎么查某个账号以前生过哪些图 / 怀疑账号被别人用了？**
-进「历史生图记录」页选账号查询（或点「查询全部账号」）。它用该账号的 Token 直连 ChatGPT Web 的 `backend-api` 读取最近会话，显示时间、标题、提示词和图片下载链接，**不消耗生图额度、不需要浏览器登录**。如果发现你没用的时间段里出现了陌生生图，多半是普号被商家共享给了别人。命令行也支持：`node bin/history.mjs --all`。
+进「历史生图记录」页选账号查询（或点「查询全部账号」）。它用该账号的 Token 直连 ChatGPT Web 的 `backend-api` 读取最近会话，显示时间、标题、提示词和生图缩略图（可直接下载），**不消耗生图额度、不需要浏览器登录，Token 不出本机**。这些图片是 ChatGPT 内部接口地址、无法在浏览器地址栏直接打开，所以由本地服务代为读取。如果发现你没用的时间段里出现了陌生生图，多半是普号被商家共享给了别人。命令行也支持：`node bin/history.mjs --all`。
 
 **Q：能不能只导入一个账号？**
 可以。单人用也完全没问题，只是没有轮询和故障转移的额外好处。

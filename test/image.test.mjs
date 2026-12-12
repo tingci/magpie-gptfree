@@ -15,6 +15,7 @@ import {
   checkWebImageQuota,
   executeWebImageGeneration,
   queryWebImageHistory,
+  downloadWebImage,
   isImageModelId,
   parseImageRequest,
   runWebImageWorker,
@@ -725,6 +726,29 @@ test("queryWebImageHistory forwards list_history action and clamps limit", async
   });
   assert.equal(calls[1].limit, 30);
   assert.equal(calls[1].include_images, true);
+});
+
+test("downloadWebImage forwards download_image action with strict validation", async () => {
+  const missing = await downloadWebImage({ accessToken: "", url: "https://chatgpt.com/x" });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.http_status, 401);
+  const badUrl = await downloadWebImage({ accessToken: "tok", url: "" });
+  assert.equal(badUrl.ok, false);
+  assert.equal(badUrl.error_code, "invalid_request");
+
+  const calls = [];
+  const ok = await downloadWebImage({
+    accessToken: "tok",
+    url: "https://chatgpt.com/backend-api/estuary/content?id=abc",
+    proxy: "http://127.0.0.1:7890",
+    runWorker: async (payload) => { calls.push(payload); return { ok: true, b64_json: "aGVsbG8=", mime_type: "image/png", size: 5 }; },
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.b64_json, "aGVsbG8=");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].action, "download_image");
+  assert.equal(calls[0].url, "https://chatgpt.com/backend-api/estuary/content?id=abc");
+  assert.equal(calls[0].proxy, "http://127.0.0.1:7890");
 });
 
 test("poolFetch image generation updates stats, avoids double-fail on 401 reauth, and deprioritizes rate-limited slots", async () => {
